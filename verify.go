@@ -192,7 +192,7 @@ func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(errs...)
 	}
-	return nil, nil, fmt.Errorf("no trust configured for issuer %s", issuer)
+	return nil, nil, fmt.Errorf("no trust configured for issuer %.200q", issuer)
 }
 
 // decodeClaims decodes the token's claims, keeping numbers as json.Number:

@@ -60,7 +60,10 @@ func (c *headscaleClient) CreatePreAuthKey(ctx context.Context, tags []string, e
 		return "", fmt.Errorf("reading headscale response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("headscale returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		if msg := errorMessage(body); msg != "" {
+			return "", fmt.Errorf("headscale returned %s: %.200q", resp.Status, msg)
+		}
+		return "", fmt.Errorf("headscale returned %s", resp.Status)
 	}
 	var parsed struct {
 		PreAuthKey struct {
@@ -74,4 +77,17 @@ func (c *headscaleClient) CreatePreAuthKey(ctx context.Context, tags []string, e
 		return "", fmt.Errorf("headscale response contained no key")
 	}
 	return parsed.PreAuthKey.Key, nil
+}
+
+// errorMessage returns the message of a headscale (gRPC gateway) error
+// response, {"code": ..., "message": "..."}. The rest of the body, or a body
+// of another form (e.g. from a proxy), is not logged.
+func errorMessage(body []byte) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	return e.Message
 }

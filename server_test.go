@@ -401,6 +401,29 @@ func TestHeadscaleClientErrors(t *testing.T) {
 			t.Fatal("expected error")
 		}
 	})
+	t.Run("error message", func(t *testing.T) {
+		for body, want := range map[string]string{
+			`{"code":3,"message":"invalid tag"}`:   `"invalid tag"`,
+			"<html>proxy page with details</html>": "",
+		} {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, body)
+			}))
+			c := NewHeadscaleClient(HeadscaleConfig{URL: ts.URL, APIKey: "k"})
+			_, err := c.CreatePreAuthKey(context.Background(), []string{"tag:x"}, true, false, time.Minute)
+			ts.Close()
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if want != "" && !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %s", err, want)
+			}
+			if want == "" && strings.Contains(err.Error(), "details") {
+				t.Errorf("error %q contains the response body", err)
+			}
+		}
+	})
 	t.Run("empty key in response", func(t *testing.T) {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]any{"preAuthKey": map[string]any{}})

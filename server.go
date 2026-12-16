@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -51,14 +51,14 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 
 	claims, trust, err := s.verifier.Verify(r.Context(), rawToken)
 	if err != nil {
-		log.Printf("token rejected: %v", err)
+		slog.Warn("token rejected", "error", err)
 		http.Error(w, "token verification failed", http.StatusUnauthorized)
 		return
 	}
 
 	rule := matchRule(trust.Rules, claims)
 	if rule == nil {
-		log.Printf("no rule matched for issuer=%s sub=%v", trust.Issuer, claims["sub"])
+		slog.Warn("no rule matched", "issuer", trust.Issuer, "sub", claims["sub"])
 		http.Error(w, "no rule matched", http.StatusForbidden)
 		return
 	}
@@ -69,7 +69,7 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 	// its response was lost.
 	id, err := s.replay.claim(claims)
 	if err != nil {
-		log.Printf("token rejected: issuer=%s sub=%v jti=%v: %v", trust.Issuer, claims["sub"], claims["jti"], err)
+		slog.Warn("token rejected", "issuer", trust.Issuer, "sub", claims["sub"], "jti", claims["jti"], "error", err)
 		http.Error(w, "token rejected", http.StatusUnauthorized)
 		return
 	}
@@ -78,13 +78,13 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 		r.Context(), rule.Tags, rule.Key.ephemeral(), rule.Key.reusable(), rule.Key.expiry(),
 	)
 	if err != nil {
-		log.Printf("minting key failed: %v", err)
+		slog.Error("minting key failed", "issuer", trust.Issuer, "sub", claims["sub"], "jti", id.jti, "error", err)
 		http.Error(w, "minting key failed", http.StatusBadGateway)
 		return
 	}
 
-	log.Printf("minted key: issuer=%s sub=%v jti=%s tags=%s expiry=%s",
-		trust.Issuer, claims["sub"], id.jti, strings.Join(rule.Tags, ","), rule.Key.expiry())
+	slog.Info("minted key", "issuer", trust.Issuer, "sub", claims["sub"], "jti", id.jti,
+		"tags", strings.Join(rule.Tags, ","), "expiry", rule.Key.expiry())
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(key))
 }

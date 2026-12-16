@@ -9,7 +9,7 @@ package main
 import (
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -33,11 +33,7 @@ func buildVersion() string {
 }
 
 func main() {
-	// systemd sets $JOURNAL_STREAM when stderr goes to the journal, which
-	// timestamps entries itself; drop the duplicate log package timestamps.
-	if os.Getenv("JOURNAL_STREAM") != "" {
-		log.SetFlags(0)
-	}
+	setupLogging()
 
 	configPath := flag.String("config", "/etc/headscale-sts/config.yaml", "path to the configuration file")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -49,7 +45,8 @@ func main() {
 
 	cfg, err := LoadConfig(*configPath)
 	if err != nil {
-		log.Fatalf("loading config: %v", err)
+		slog.Error("loading config", "error", err)
+		os.Exit(1)
 	}
 
 	srv := NewServer(NewOIDCVerifier(cfg.Trusts), NewHeadscaleClient(cfg.Headscale))
@@ -60,6 +57,26 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 	}
-	log.Printf("headscale-sts %s listening on %s (%d trust(s) configured)", buildVersion(), cfg.Listen, len(cfg.Trusts))
-	log.Fatal(httpServer.ListenAndServe())
+	slog.Info("listening", "version", buildVersion(), "addr", cfg.Listen, "trusts", len(cfg.Trusts))
+	err = httpServer.ListenAndServe()
+	slog.Error("serving", "error", err)
+	os.Exit(1)
+}
+
+// setupLogging logs in logfmt style (key=value pairs), which quotes and
+// escapes values such as claims from tokens, so that they cannot forge log
+// entries.
+func setupLogging() {
+	opts := &slog.HandlerOptions{}
+	// systemd sets $JOURNAL_STREAM when stderr goes to the journal, which
+	// timestamps entries itself; drop the duplicate timestamps.
+	if os.Getenv("JOURNAL_STREAM") != "" {
+		opts.ReplaceAttr = func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
 }
