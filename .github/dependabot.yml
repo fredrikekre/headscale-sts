@@ -1,0 +1,23 @@
+# Weekly dependency updates. Go module updates (including the govulncheck
+# tool) and GitHub Actions updates are each grouped into a single PR.
+#
+# The Go version that CI and the release binaries are built with is the
+# `toolchain` directive in go.mod; bump it by hand (`go get toolchain@go1.X.Y`)
+# when a new patch release is out. The scheduled govulncheck run in CI fails
+# when that toolchain has known vulnerabilities.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
