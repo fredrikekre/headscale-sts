@@ -62,17 +62,24 @@ func unverifiedIssuer(rawToken string) (string, error) {
 	return claims.Issuer, nil
 }
 
+// issuerKeys holds what is needed to verify tokens from an issuer, as
+// learned from its discovery document.
+type issuerKeys struct {
+	keySet oidc.KeySet
+	algs   []string
+}
+
 // A closed done channel publishes the discovery result to all waiters.
 type providerEntry struct {
 	done       chan struct{}
-	provider   *oidc.Provider
+	keys       *issuerKeys
 	err        error
 	retryAfter time.Time
 }
 
 const discoveryRetryDelay = 10 * time.Second
 
-func (v *oidcVerifier) provider(ctx context.Context, issuer string) (*oidc.Provider, error) {
+func (v *oidcVerifier) provider(ctx context.Context, issuer string) (*issuerKeys, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -91,10 +98,10 @@ func (v *oidcVerifier) provider(ctx context.Context, issuer string) (*oidc.Provi
 		entry = &providerEntry{done: make(chan struct{})}
 		v.providers[issuer] = entry
 		go func() {
-			// Discovery and subsequent JWKS refreshes share a long-lived context
-			// with a bounded HTTP client, independent of any one caller.
-			pctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: 10 * time.Second})
-			entry.provider, entry.err = oidc.NewProvider(pctx, issuer)
+			// Discovery and subsequent JWKS refreshes use a bounded HTTP
+			// client, independent of any one caller.
+			client := &http.Client{Timeout: 10 * time.Second}
+			entry.keys, entry.err = discover(client, issuer)
 			if entry.err != nil {
 				entry.err = fmt.Errorf("OIDC discovery for %s: %w", issuer, entry.err)
 				entry.retryAfter = time.Now().Add(discoveryRetryDelay)
@@ -107,8 +114,34 @@ func (v *oidcVerifier) provider(ctx context.Context, issuer string) (*oidc.Provi
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-entry.done:
-		return entry.provider, entry.err
+		return entry.keys, entry.err
 	}
+}
+
+// discover fetches the issuer's discovery document (which go-oidc checks to
+// name the issuer itself) and sets up its key set.
+func discover(client *http.Client, issuer string) (*issuerKeys, error) {
+	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), client), issuer)
+	if err != nil {
+		return nil, err
+	}
+	var metadata struct {
+		JWKSURL string   `json:"jwks_uri"`
+		Algs    []string `json:"id_token_signing_alg_values_supported"`
+	}
+	if err := provider.Claims(&metadata); err != nil {
+		return nil, err
+	}
+	if metadata.JWKSURL == "" {
+		return nil, errors.New("discovery document has no jwks_uri")
+	}
+	algs := issuerAlgs(metadata.Algs)
+	if len(algs) == 0 {
+		return nil, fmt.Errorf("issuer supports no accepted signing algorithm (%v)", metadata.Algs)
+	}
+	// go-oidc's own key set refetches the JWKS for every token with an
+	// unknown key ID; this one rate-limits refetches.
+	return &issuerKeys{keySet: newCachedKeySet(metadata.JWKSURL, client), algs: algs}, nil
 }
 
 func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]any, *Trust, error) {
@@ -124,12 +157,15 @@ func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]
 		if trust.Issuer != issuer {
 			continue
 		}
-		provider, err := v.provider(ctx, trust.Issuer)
+		keys, err := v.provider(ctx, trust.Issuer)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		verifier := provider.Verifier(&oidc.Config{ClientID: trust.Audience})
+		verifier := oidc.NewVerifier(trust.Issuer, keys.keySet, &oidc.Config{
+			ClientID:             trust.Audience,
+			SupportedSigningAlgs: keys.algs,
+		})
 		idToken, err := verifier.Verify(ctx, rawToken)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("verifying against %s (aud %s): %w", trust.Issuer, trust.Audience, err))
