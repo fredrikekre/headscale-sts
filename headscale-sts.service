@@ -4,8 +4,11 @@ After=network-online.target headscale.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/headscale-sts --config /etc/headscale-sts/config.yaml
+# The config and the API key are root-only files, passed to the service (which
+# runs as a dynamic user) as credentials; %d is the credentials directory.
+ExecStart=/usr/local/bin/headscale-sts --config %d/config.yaml
 DynamicUser=yes
+LoadCredential=config.yaml:/etc/headscale-sts/config.yaml
 LoadCredential=apikey:/etc/headscale-sts/apikey
 ProtectSystem=strict
 ProtectHome=yes

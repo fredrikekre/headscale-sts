@@ -32,6 +32,8 @@ SUDO := $(shell test $$(id -u) -eq 0 || echo sudo)
 .PHONY: install restart clean
 
 install: $(BIN) $(UNIT) $(CONFIG) $(APIKEY)
+	@# Older versions installed the config world-readable
+	$(SUDO) chmod 600 $(CONFIG)
 	$(SUDO) systemctl enable --now headscale-sts
 
 restart:
@@ -53,10 +55,11 @@ $(UNIT): headscale-sts.service
 $(CONF_DIR):
 	$(SUDO) install -d -m 755 -o root -g root $@
 
-# Install the local (gitignored) config.yaml; re-installed when it changes
-# (follow up with `make restart`).
+# Install the local (gitignored) config.yaml, root-only (the service gets it
+# via LoadCredential=); re-installed when it changes (follow up with
+# `make restart`).
 $(CONFIG): config.yaml | $(CONF_DIR)
-	$(SUDO) install -m 644 -o root -g root $< $@
+	$(SUDO) install -m 600 -o root -g root $< $@
 
 config.yaml:
 	$(error config.yaml not found: create it for this deployment, see config.example.yaml)

@@ -80,6 +80,12 @@ Only scalar claims can be matched (arrays and objects never match). Note
 that on GitHub the `sub` format is repo-customizable; prefer explicit claims
 like `repository` and `ref`.
 
+The headscale API key is read from a file (`api_key_file`) or an environment
+variable (`api_key_env`). It cannot be stored in the config file itself
+(the `api_key` option was removed), so that the key, which grants full
+admin access to headscale, does not end up wherever config files get
+copied.
+
 Rules must mint tagged keys (`tags` is required): tagged keys are not tied
 to a headscale user, and the tag is what ACL policies key on. Requires
 headscale >= 0.29 (preauth keys must be tagged or user-owned; this service
@@ -125,11 +131,12 @@ which, via individual file targets:
 - downloads the release binary for the host architecture, verifies it
   against `SHA256SUMS` and installs it as `/usr/local/bin/headscale-sts`
 - installs [headscale-sts.service](headscale-sts.service) (a hardened unit:
-  `DynamicUser` and the API key passed via `LoadCredential=`, exposed to the
-  service under `$CREDENTIALS_DIRECTORY` which the example config refers to)
+  `DynamicUser`, with the config and the API key passed via
+  `LoadCredential=`, exposed to the service under `$CREDENTIALS_DIRECTORY`
+  which the example config refers to)
 - installs a locally created (gitignored) `config.yaml` — start from
   [config.example.yaml](config.example.yaml) — as
-  `/etc/headscale-sts/config.yaml` (0644), re-installing it whenever the
+  `/etc/headscale-sts/config.yaml` (0600), re-installing it whenever the
   local file changes
 - generates the headscale API key with
   `headscale apikeys create --expiration 3650d` into

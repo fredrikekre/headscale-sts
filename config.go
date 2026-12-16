@@ -75,8 +75,15 @@ type Trust struct {
 
 type HeadscaleConfig struct {
 	URL        string `yaml:"url"`
-	APIKey     string `yaml:"api_key"`
 	APIKeyFile string `yaml:"api_key_file"`
+	APIKeyEnv  string `yaml:"api_key_env"`
+	// InlineAPIKey is the removed api_key option. It is still parsed so
+	// that configs using it get a helpful error instead of an unknown
+	// field error.
+	InlineAPIKey string `yaml:"api_key"`
+
+	// APIKey is resolved from api_key_file or api_key_env by LoadConfig.
+	APIKey string `yaml:"-"`
 }
 
 type Config struct {
@@ -85,8 +92,8 @@ type Config struct {
 	Trusts    []Trust         `yaml:"trusts"`
 }
 
-// LoadConfig parses the config file and resolves api_key_file into the API
-// key.
+// LoadConfig parses the config file and resolves api_key_file or api_key_env
+// into the API key.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -96,7 +103,8 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Headscale.APIKeyFile != "" {
+	switch {
+	case cfg.Headscale.APIKeyFile != "":
 		// Environment variables are expanded so that the config can refer
 		// to e.g. ${CREDENTIALS_DIRECTORY}/apikey when the key is passed
 		// with systemd's LoadCredential=.
@@ -105,6 +113,14 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("reading api_key_file: %w", err)
 		}
 		cfg.Headscale.APIKey = strings.TrimSpace(string(key))
+		if cfg.Headscale.APIKey == "" {
+			return nil, fmt.Errorf("api_key_file %s is empty", cfg.Headscale.APIKeyFile)
+		}
+	case cfg.Headscale.APIKeyEnv != "":
+		cfg.Headscale.APIKey = strings.TrimSpace(os.Getenv(cfg.Headscale.APIKeyEnv))
+		if cfg.Headscale.APIKey == "" {
+			return nil, fmt.Errorf("api_key_env: environment variable %s is unset or empty", cfg.Headscale.APIKeyEnv)
+		}
 	}
 	return cfg, nil
 }
@@ -131,11 +147,17 @@ func (cfg *Config) validate() error {
 	if cfg.Headscale.URL == "" {
 		return errors.New("headscale.url is required")
 	}
-	if cfg.Headscale.APIKey == "" && cfg.Headscale.APIKeyFile == "" {
-		return errors.New("one of headscale.api_key and headscale.api_key_file is required")
+	// The API key grants full headscale admin access; keep it out of the
+	// config file, which gets copied, shared and versioned (and which older
+	// versions of the Makefile installed world-readable).
+	if cfg.Headscale.InlineAPIKey != "" {
+		return errors.New("headscale.api_key is no longer supported since it stores the API key in the config file; use headscale.api_key_file or headscale.api_key_env")
 	}
-	if cfg.Headscale.APIKey != "" && cfg.Headscale.APIKeyFile != "" {
-		return errors.New("only one of headscale.api_key and headscale.api_key_file may be set")
+	if cfg.Headscale.APIKeyFile == "" && cfg.Headscale.APIKeyEnv == "" {
+		return errors.New("one of headscale.api_key_file and headscale.api_key_env is required")
+	}
+	if cfg.Headscale.APIKeyFile != "" && cfg.Headscale.APIKeyEnv != "" {
+		return errors.New("only one of headscale.api_key_file and headscale.api_key_env may be set")
 	}
 	if len(cfg.Trusts) == 0 {
 		return errors.New("at least one trust is required")
