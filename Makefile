@@ -9,7 +9,7 @@
 # rotate it: sudo rm /etc/headscale-sts/apikey && make install restart, then
 # expire the old key with `headscale apikeys expire` (see the README).
 
-VERSION           ?= v0.3.0
+VERSION           ?= v0.3.1
 ARCH              ?= $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 APIKEY_EXPIRATION ?= 3650d
 
