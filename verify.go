@@ -100,7 +100,7 @@ func (v *oidcVerifier) provider(ctx context.Context, issuer string) (*issuerKeys
 		go func() {
 			// Discovery and subsequent JWKS refreshes use a bounded HTTP
 			// client, independent of any one caller.
-			client := &http.Client{Timeout: 10 * time.Second}
+			client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: secureRedirects}
 			entry.keys, entry.err = discover(client, issuer)
 			if entry.err != nil {
 				entry.err = fmt.Errorf("OIDC discovery for %s: %w", issuer, entry.err)
@@ -134,6 +134,9 @@ func discover(client *http.Client, issuer string) (*issuerKeys, error) {
 	}
 	if metadata.JWKSURL == "" {
 		return nil, errors.New("discovery document has no jwks_uri")
+	}
+	if err := checkSecureURL(metadata.JWKSURL); err != nil {
+		return nil, fmt.Errorf("jwks_uri: %w", err)
 	}
 	algs := issuerAlgs(metadata.Algs)
 	if len(algs) == 0 {

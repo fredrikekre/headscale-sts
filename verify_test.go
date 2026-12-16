@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -396,5 +397,32 @@ func TestIssuerAlgs(t *testing.T) {
 	}
 	if got := issuerAlgs([]string{"none", "HS256", "ES256", "RS256"}); len(got) != 2 || got[0] != "ES256" || got[1] != "RS256" {
 		t.Errorf("algs = %v", got)
+	}
+}
+
+func TestInsecureJWKSURLRejected(t *testing.T) {
+	var issuerURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"issuer":   issuerURL,
+			"jwks_uri": "http://keys.example.org/jwks",
+		})
+	}))
+	defer srv.Close()
+	issuerURL = srv.URL
+	v := NewOIDCVerifier(nil).(*oidcVerifier)
+	if _, err := v.provider(context.Background(), issuerURL); err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInsecureRedirectRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://keys.example.org/jwks", http.StatusFound)
+	}))
+	defer srv.Close()
+	client := &http.Client{CheckRedirect: secureRedirects}
+	if _, err := client.Get(srv.URL); err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+		t.Fatalf("err = %v", err)
 	}
 }
