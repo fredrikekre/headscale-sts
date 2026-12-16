@@ -12,7 +12,7 @@ const validConfig = `
 listen: "127.0.0.1:9999"
 headscale:
   url: http://127.0.0.1:8080
-  api_key: secret
+  api_key_env: HEADSCALE_API_KEY
 trusts:
   - issuer: https://token.actions.githubusercontent.com
     audience: https://headscale.example.org/sts
@@ -35,8 +35,8 @@ func TestParseConfig(t *testing.T) {
 	if cfg.Listen != "127.0.0.1:9999" {
 		t.Errorf("Listen = %q", cfg.Listen)
 	}
-	if cfg.Headscale.APIKey != "secret" {
-		t.Errorf("APIKey = %q", cfg.Headscale.APIKey)
+	if cfg.Headscale.APIKeyEnv != "HEADSCALE_API_KEY" {
+		t.Errorf("APIKeyEnv = %q", cfg.Headscale.APIKeyEnv)
 	}
 	rule := cfg.Trusts[0].Rules[0]
 	if rule.Match["repository"] != "Org/Repo" {
@@ -51,7 +51,7 @@ func TestParseConfigDefaults(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`
 headscale:
   url: http://127.0.0.1:8080
-  api_key: secret
+  api_key_env: HEADSCALE_API_KEY
 trusts:
   - issuer: https://issuer.example.org
     audience: aud
@@ -138,6 +138,63 @@ trusts:
 	}
 }
 
+func TestLoadConfigAPIKeyEnv(t *testing.T) {
+	dir := t.TempDir()
+	configfile := filepath.Join(dir, "config.yaml")
+	config := `
+headscale:
+  url: http://127.0.0.1:8080
+  api_key_env: TEST_HEADSCALE_API_KEY
+trusts:
+  - issuer: https://issuer.example.org
+    audience: aud
+    rules:
+      - match: {repository: Org/Repo}
+        tags: [tag:ci]
+`
+	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_HEADSCALE_API_KEY", "envkey\n")
+	cfg, err := LoadConfig(configfile)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Headscale.APIKey != "envkey" {
+		t.Errorf("APIKey = %q", cfg.Headscale.APIKey)
+	}
+	t.Setenv("TEST_HEADSCALE_API_KEY", "")
+	if _, err := LoadConfig(configfile); err == nil || !strings.Contains(err.Error(), "TEST_HEADSCALE_API_KEY") {
+		t.Errorf("empty api_key_env: err = %v", err)
+	}
+}
+
+func TestLoadConfigEmptyAPIKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	keyfile := filepath.Join(dir, "apikey")
+	if err := os.WriteFile(keyfile, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configfile := filepath.Join(dir, "config.yaml")
+	config := `
+headscale:
+  url: http://127.0.0.1:8080
+  api_key_file: ` + keyfile + `
+trusts:
+  - issuer: https://issuer.example.org
+    audience: aud
+    rules:
+      - match: {repository: Org/Repo}
+        tags: [tag:ci]
+`
+	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(configfile); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("empty api_key_file: err = %v", err)
+	}
+}
+
 // The example config in the repository must always be valid.
 func TestExampleConfig(t *testing.T) {
 	data, err := os.ReadFile("config.example.yaml")
@@ -160,7 +217,7 @@ func TestParseConfigErrors(t *testing.T) {
 	}{
 		"missing headscale url": {
 			config: `
-headscale: {api_key: secret}
+headscale: {api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     audience: a
@@ -178,9 +235,19 @@ trusts:
 `,
 			wantErr: "api_key",
 		},
-		"both api key and file": {
+		"inline api key": {
 			config: `
-headscale: {url: http://x, api_key: a, api_key_file: /nonexistent}
+headscale: {url: http://x, api_key: secret}
+trusts:
+  - issuer: i
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`,
+			wantErr: "api_key is no longer supported",
+		},
+		"both api key file and env": {
+			config: `
+headscale: {url: http://x, api_key_env: E, api_key_file: /nonexistent}
 trusts:
   - issuer: i
     audience: a
@@ -189,12 +256,12 @@ trusts:
 			wantErr: "only one of",
 		},
 		"no trusts": {
-			config:  `headscale: {url: http://x, api_key: secret}`,
+			config:  `headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}`,
 			wantErr: "at least one trust",
 		},
 		"missing audience": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     rules: [{match: {r: v}, tags: [tag:ci]}]
@@ -203,7 +270,7 @@ trusts:
 		},
 		"empty match": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     audience: a
@@ -213,7 +280,7 @@ trusts:
 		},
 		"no tags": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     audience: a
@@ -223,7 +290,7 @@ trusts:
 		},
 		"bad tag prefix": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     audience: a
@@ -233,7 +300,7 @@ trusts:
 		},
 		"unknown field": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
 trusts:
   - issuer: i
     audience: a
