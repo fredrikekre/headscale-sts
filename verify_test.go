@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,22 +19,19 @@ import (
 // fakeIssuer is an OIDC issuer served from httptest: discovery document,
 // JWKS, and token signing.
 type fakeIssuer struct {
-	server *httptest.Server
+	server    *httptest.Server
+	jwksCalls atomic.Int32
+
+	mu     sync.Mutex
 	key    *rsa.PrivateKey
+	kid    string
 	signer jose.Signer
 }
 
 func newFakeIssuer(t *testing.T) *fakeIssuer {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, &jose.SignerOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeIssuer{key: key, signer: signer}
+	f := &fakeIssuer{}
+	f.rotate(t, "")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +42,37 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 		})
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
+		f.jwksCalls.Add(1)
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		json.NewEncoder(w).Encode(jose.JSONWebKeySet{
-			Keys: []jose.JSONWebKey{{Key: &key.PublicKey, Algorithm: "RS256", Use: "sig"}},
+			Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: f.kid, Algorithm: "RS256", Use: "sig"}},
 		})
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+// rotate replaces the signing key (and the published JWKS) with a new key
+// with the given key ID.
+func (f *fakeIssuer) rotate(t *testing.T, kid string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &jose.SignerOptions{}
+	if kid != "" {
+		opts = opts.WithHeader(jose.HeaderKey("kid"), kid)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.key, f.kid, f.signer = key, kid, signer
 }
 
 // sign creates a signed token with the given claims, filling in
@@ -70,7 +92,10 @@ func (f *fakeIssuer) sign(t *testing.T, claims map[string]any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jws, err := f.signer.Sign(payload)
+	f.mu.Lock()
+	signer := f.signer
+	f.mu.Unlock()
+	jws, err := signer.Sign(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,5 +335,66 @@ func TestDiscoveryFailureBackoff(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("discovery not retried after backoff: %d calls", calls.Load())
+	}
+}
+
+func TestJWKSRefreshRateLimit(t *testing.T) {
+	issuer := newFakeIssuer(t)
+	issuer.rotate(t, "key-1")
+	const audience = "aud"
+	v := NewOIDCVerifier([]Trust{{
+		Issuer:   issuer.server.URL,
+		Audience: audience,
+		Rules:    []Rule{{Match: map[string]string{"repository": "Org/Repo"}, Tags: []string{"tag:ci"}}},
+	}}).(*oidcVerifier)
+	ctx := context.Background()
+	if _, _, err := v.Verify(ctx, issuer.sign(t, githubClaims(audience))); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if n := issuer.jwksCalls.Load(); n != 1 {
+		t.Fatalf("JWKS fetched %d times, want 1", n)
+	}
+
+	// Tokens with unknown key IDs, which anyone can create, do not cause a
+	// JWKS fetch each.
+	attacker := newFakeIssuer(t)
+	for i := range 20 {
+		attacker.rotate(t, fmt.Sprintf("unknown-%d", i))
+		claims := githubClaims(audience)
+		claims["iss"] = issuer.server.URL
+		if _, _, err := v.Verify(ctx, attacker.sign(t, claims)); err == nil {
+			t.Fatal("token signed with unknown key accepted")
+		}
+	}
+	if n := issuer.jwksCalls.Load(); n != 1 {
+		t.Fatalf("JWKS fetched %d times, want 1", n)
+	}
+
+	// A rotated key is picked up once the refresh interval has passed.
+	issuer.rotate(t, "key-2")
+	token := issuer.sign(t, githubClaims(audience))
+	if _, _, err := v.Verify(ctx, token); err == nil {
+		t.Fatal("expected rotated key to be unknown within the refresh interval")
+	}
+	v.mu.Lock()
+	keySet := v.providers[issuer.server.URL].keys.keySet.(*cachedKeySet)
+	v.mu.Unlock()
+	keySet.mu.Lock()
+	keySet.lastAttempt = time.Now().Add(-jwksMinRefreshInterval)
+	keySet.mu.Unlock()
+	if _, _, err := v.Verify(ctx, token); err != nil {
+		t.Fatalf("Verify with rotated key: %v", err)
+	}
+	if n := issuer.jwksCalls.Load(); n != 2 {
+		t.Fatalf("JWKS fetched %d times, want 2", n)
+	}
+}
+
+func TestIssuerAlgs(t *testing.T) {
+	if got := issuerAlgs(nil); len(got) != 1 || got[0] != "RS256" {
+		t.Errorf("default algs = %v", got)
+	}
+	if got := issuerAlgs([]string{"none", "HS256", "ES256", "RS256"}); len(got) != 2 || got[0] != "ES256" || got[1] != "RS256" {
+		t.Errorf("algs = %v", got)
 	}
 }

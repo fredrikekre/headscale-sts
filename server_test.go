@@ -109,6 +109,18 @@ func TestHandlerMissingToken(t *testing.T) {
 	}
 }
 
+func TestHandlerOversizedToken(t *testing.T) {
+	// The verifier would accept the token, so a 401 comes from the size cap.
+	srv := newTestServer(&fakeVerifier{
+		claims: tokenClaims(map[string]any{"repository": "Org/Repo"}),
+		trust:  testTrust(),
+	}, &fakeHeadscale{key: "key"})
+	w := request(t, srv, http.MethodPost, "/sts/authkey", strings.Repeat("a", maxTokenSize))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d", w.Code)
+	}
+}
+
 func TestHandlerBadToken(t *testing.T) {
 	srv := newTestServer(&fakeVerifier{err: errors.New("bad signature")}, &fakeHeadscale{})
 	w := request(t, srv, http.MethodPost, "/sts/authkey", "token")

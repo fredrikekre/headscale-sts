@@ -44,7 +44,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 	rawToken, ok := bearerToken(r)
 	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		http.Error(w, "missing or invalid bearer token", http.StatusUnauthorized)
 		return
 	}
 
@@ -88,8 +88,15 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(key))
 }
 
+// maxTokenSize bounds the size of bearer tokens; OIDC tokens are typically
+// 1-2 KiB.
+const maxTokenSize = 16 << 10
+
 func bearerToken(r *http.Request) (string, bool) {
 	auth := r.Header.Get("Authorization")
+	if len(auth) > maxTokenSize {
+		return "", false
+	}
 	const prefix = "Bearer "
 	if len(auth) <= len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
 		return "", false

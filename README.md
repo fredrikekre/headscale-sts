@@ -172,10 +172,19 @@ key is read at service startup only.
 Front the service with the existing reverse proxy, e.g. (nginx):
 
 ```nginx
+# in the http block: allow bursts from a CI fleet, but bound abuse
+limit_req_zone $binary_remote_addr zone=sts:1m rate=10r/s;
+
 location /sts/ {
+    limit_req zone=sts burst=50 nodelay;
     proxy_pass http://127.0.0.1:8470;
 }
 ```
+
+The endpoint is unauthenticated until a token is verified, so rate-limit
+it. headscale-sts itself caps token size and fetches an issuer's signing
+keys at most once per 10 seconds, however many tokens with unknown key IDs
+it receives.
 
 ## Build and test
 
