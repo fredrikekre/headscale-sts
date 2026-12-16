@@ -17,12 +17,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # for the build provenance attestation
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          # Build from scratch: a cache written by another workflow run must
+          # not be able to influence the release binaries.
+          cache: false
 
       - name: Build
         run: |
@@ -34,6 +40,12 @@ jobs:
                 -o "dist/headscale-sts-${GITHUB_REF_NAME}-linux-${arch}" .
           done
           cd dist && sha256sum * > SHA256SUMS
+
+      # Signed provenance tying the binaries to this workflow and commit;
+      # verified with `gh attestation verify` (see the Makefile).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/headscale-sts-*
 
       - name: Create release
         env:

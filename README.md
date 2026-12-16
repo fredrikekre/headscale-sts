@@ -148,7 +148,14 @@ make install VERSION=v0.2.0
 which, via individual file targets:
 
 - downloads the release binary for the host architecture, verifies it
-  against `SHA256SUMS` and installs it as `/usr/local/bin/headscale-sts`
+  against `SHA256SUMS` and, if the [GitHub CLI](https://cli.github.com/) is
+  installed and logged in, verifies its build provenance attestation for
+  the requested release tag with `gh attestation verify`, right before
+  installing it, also if it was downloaded by an earlier run (otherwise it
+  warns; `ATTESTATION=require` makes
+  this check mandatory, `ATTESTATION=skip` skips it, which is needed for
+  releases up to v0.2.0), then installs it as
+  `/usr/local/bin/headscale-sts`
 - installs [headscale-sts.service](headscale-sts.service) (a hardened unit:
   `DynamicUser`, with the config and the API key passed via
   `LoadCredential=`, exposed to the service under `$CREDENTIALS_DIRECTORY`
@@ -217,7 +224,7 @@ go install github.com/fredrikekre/headscale-sts@latest
 
 Pushing a `v*` tag builds static linux amd64/arm64 binaries (stamped with
 the version, see `headscale-sts -version`) and publishes them with a
-SHA256SUMS file as a GitHub release:
+SHA256SUMS file and build provenance attestations as a GitHub release:
 
 ```sh
 git tag v0.2.0 && git push origin v0.2.0
