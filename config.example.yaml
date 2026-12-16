@@ -32,7 +32,16 @@ trusts:
       # First matching rule wins. All claims in `match` must equal the
       # token's claims (scalar claims only).
       - match:
+          # Repository names can be taken over after a rename or deletion;
+          # the numeric ID (as a string) cannot. Keep the name for
+          # readability.
           repository: fredrikekre/headscale-sts
+          repository_id: "1375636827"
+          # Only this workflow file, on this branch. Pinning just
+          # `ref: refs/heads/main` would match every workflow that runs on
+          # main, including pull_request_target, workflow_run and
+          # issue_comment workflows, which may run pull request code.
+          job_workflow_ref: fredrikekre/headscale-sts/.github/workflows/deploy.yml@refs/heads/main
           ref: refs/heads/main
         tags: [tag:ci]
         # Optional; the defaults are as follows.

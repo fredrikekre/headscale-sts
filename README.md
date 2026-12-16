@@ -70,19 +70,30 @@ which claims to pin in `match`:
 
 | Platform | Typical claims to pin |
 | --- | --- |
-| GitHub Actions | `repository`, `ref` (or `job_workflow_ref` for tighter pinning) |
+| GitHub Actions | `repository_id`, `job_workflow_ref`, `ref` |
 | Buildkite | `organization_slug`, `pipeline_slug` |
-| GitLab | `project_path`, `ref` |
+| GitLab | `project_id`, `ref` |
 | Kubernetes | `sub` (`system:serviceaccount:<ns>:<name>`) |
 
 Trusts and their rules are evaluated in configuration order; the first matching
 rule from a trust that verifies the token wins. A verified token with no matching
 rule receives 403, even if verification against other trusts fails.
 
+Pin immutable identifiers rather than names where the platform has them:
+after a repository or project is renamed or deleted, its name can be taken
+by someone else. On GitHub, also pin the workflow with `job_workflow_ref`
+(`<owner>/<repo>/.github/workflows/<file>@<ref>`): `ref: refs/heads/main`
+alone matches every workflow that runs on `main`, including ones triggered
+by `pull_request_target`, `workflow_run` or `issue_comment`, which are
+commonly used to run pull request code. Any job whose claims match a rule
+can mint a key; the audience does not restrict this, since a job with
+`id-token: write` can request a token for any audience. Optionally pin
+`event_name` (e.g. `push`) too.
+
 Only scalar claims can be matched (arrays and objects never match);
 numeric claims are compared exactly as written in the token. Note
 that on GitHub the `sub` format is repo-customizable; prefer explicit claims
-like `repository` and `ref`.
+like `repository_id` and `job_workflow_ref`.
 
 Issuer and headscale URLs, the issuers' signing key (JWKS) URLs and any
 redirects must use https, except for loopback addresses such as a local
