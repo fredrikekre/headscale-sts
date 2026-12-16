@@ -50,8 +50,11 @@ Each token mints at most one key: its `jti` is remembered until the token
 expires, and a second request with the same token is rejected. Tokens must
 therefore carry `jti`, `iat` and `exp` claims (GitHub Actions tokens do). The
 set of used tokens is kept in memory, so tokens issued before the service
-started are rejected too. Since issue times have whole-second precision,
-request a token after the service has been running for at least a second.
+started are rejected too. To allow for issuer clocks running up to 5 seconds
+ahead, this extends to tokens issued in the first 5 seconds after startup,
+and tokens issued more than 5 seconds in the future are rejected. Since the
+set is per process, run a single instance of the service per headscale
+server: separate instances would each accept the same token once.
 A token that hits a 403 is not used up and can be retried. Once minting is
 attempted, the token is consumed even on a 502: headscale may have created
 the key before the response was lost. Request a fresh token after a 502.

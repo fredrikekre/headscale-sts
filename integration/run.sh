@@ -10,7 +10,8 @@
 # ACTIONS_ID_TOKEN_REQUEST_TOKEN, set by the runner when the job has
 # `id-token: write`; outside GitHub Actions, point them at
 # integration/fakeissuer). Tokens are requested after headscale-sts has
-# started since it rejects tokens issued earlier.
+# started since it rejects tokens issued earlier (or within 5 seconds
+# after).
 #
 # Optional environment:
 #   ISSUER     token issuer (default: the GitHub Actions issuer)
@@ -137,8 +138,9 @@ expect_status 405 GET "$STS_URL/sts/authkey"
 expect_status 401 POST "$STS_URL/sts/authkey"
 expect_status 401 POST "$STS_URL/sts/authkey" -H "Authorization: Bearer garbage"
 
-# Token issue times have whole-second precision; leave the startup second.
-sleep 1
+# Tokens issued in the first 5 seconds after startup are rejected (allowing
+# for issuer clock skew); wait it out.
+sleep 6
 say "obtaining OIDC token"
 : "${ACTIONS_ID_TOKEN_REQUEST_URL:?not running in GitHub Actions; see integration/fakeissuer}"
 oidc_token() {

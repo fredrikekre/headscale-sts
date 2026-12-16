@@ -61,11 +61,12 @@ func tokenClaims(extra map[string]any) map[string]any {
 	return claims
 }
 
-// Most handler tests exercise tokens issued after startup without waiting for
-// the next whole second. Startup boundary behavior is tested separately below.
+// Most handler tests exercise tokens issued right away, without waiting for
+// the startup grace period. Startup boundary behavior is tested separately
+// below.
 func newTestServer(verifier TokenVerifier, headscale HeadscaleClient) *Server {
 	srv := NewServer(verifier, headscale)
-	srv.replay.started = time.Now().Add(-time.Second)
+	srv.replay.started = time.Now().Add(-clockSkew - time.Second)
 	return srv
 }
 
@@ -237,48 +238,84 @@ func TestHandlerReplay(t *testing.T) {
 	}
 }
 
+// claimAt claims the token with the guard's clock set to now.
+func claimAt(g *replayGuard, claims map[string]any, now time.Time) (tokenID, error) {
+	g.now = func() time.Time { return now }
+	return g.claim(claims)
+}
+
 func TestReplayGuard(t *testing.T) {
 	start := time.Unix(1_000_000, 0)
-	g := newReplayGuard(start)
+	g := newReplayGuard(start.Add(-time.Minute))
 	claims := func(iss, jti string, exp time.Duration) map[string]any {
 		return map[string]any{"iss": iss, "jti": jti, "iat": float64(start.Unix()), "exp": float64(start.Add(exp).Unix())}
 	}
-	if _, err := g.claim(claims("https://a", "1", time.Minute), start); err != nil {
+	if _, err := claimAt(g, claims("https://a", "1", time.Minute), start); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.claim(claims("https://a", "1", time.Minute), start.Add(30*time.Second)); err == nil {
+	if _, err := claimAt(g, claims("https://a", "1", time.Minute), start.Add(30*time.Second)); err == nil {
 		t.Error("replay before expiry accepted")
 	}
 	// jti is only unique per issuer.
-	if _, err := g.claim(claims("https://b", "1", time.Minute), start); err != nil {
+	if _, err := claimAt(g, claims("https://b", "1", time.Minute), start); err != nil {
 		t.Errorf("same jti from another issuer: %v", err)
 	}
-	// Expired entries are pruned (the verifier rejects the expired token).
-	g.claim(claims("https://a", "2", time.Hour), start.Add(2*time.Minute))
+	// Expired entries are pruned, and expired tokens rejected, from the
+	// expiry time on.
+	if _, err := claimAt(g, claims("https://a", "1", time.Minute), start.Add(time.Minute)); err == nil {
+		t.Error("token accepted at its expiry time")
+	}
+	claimAt(g, claims("https://a", "2", time.Hour), start.Add(time.Minute))
 	if _, ok := g.seen[tokenID{iss: "https://a", jti: "1"}]; ok {
 		t.Error("expired token not pruned")
 	}
 }
 
-func TestReplayGuardRestartBoundary(t *testing.T) {
-	issued := time.Unix(1_000_000, 0)
-	claims := map[string]any{
-		"iss": "https://issuer.example.org", "jti": "same-token",
-		"iat": float64(issued.Unix()), "exp": float64(issued.Add(time.Hour).Unix()),
+func TestReplayGuardIssueTime(t *testing.T) {
+	start := time.Unix(1_000_000, 0)
+	now := start.Add(time.Hour)
+	g := newReplayGuard(start)
+	cases := []struct {
+		iat time.Time
+		ok  bool
+	}{
+		{start.Add(clockSkew - time.Second), false}, // in the startup grace period
+		{start.Add(clockSkew), true},
+		{now, true},
+		{now.Add(clockSkew), true},
+		{now.Add(clockSkew + time.Second), false}, // too far in the future
 	}
-	original := newReplayGuard(issued.Add(-time.Second))
-	if _, err := original.claim(claims, issued.Add(100*time.Millisecond)); err != nil {
-		t.Fatal(err)
+	for i, tc := range cases {
+		claims := map[string]any{
+			"iss": "https://a", "jti": rand.Text(),
+			"iat": float64(tc.iat.Unix()), "exp": float64(now.Add(time.Hour).Unix()),
+		}
+		if _, err := claimAt(g, claims, now); (err == nil) != tc.ok {
+			t.Errorf("case %d (iat = now%+v): err = %v", i, tc.iat.Sub(now), err)
+		}
 	}
+}
 
-	// A restart later in the issue second must not allow the token again.
-	restarted := newReplayGuard(issued.Add(200 * time.Millisecond))
-	if _, err := restarted.claim(claims, issued.Add(300*time.Millisecond)); err == nil {
-		t.Fatal("token issued in restart second was accepted")
-	}
-	claims["iat"] = float64(issued.Add(time.Second).Unix())
-	if _, err := restarted.claim(claims, issued.Add(time.Second)); err != nil {
-		t.Fatalf("token issued in next second rejected: %v", err)
+func TestReplayGuardRestartBoundary(t *testing.T) {
+	used := time.Unix(1_000_000, 0)
+	for _, iat := range []time.Time{used.Add(-time.Second), used, used.Add(clockSkew)} {
+		claims := map[string]any{
+			"iss": "https://issuer.example.org", "jti": "same-token",
+			"iat": float64(iat.Unix()), "exp": float64(used.Add(time.Hour).Unix()),
+		}
+		original := newReplayGuard(used.Add(-time.Hour))
+		if _, err := claimAt(original, claims, used); err != nil {
+			t.Fatal(err)
+		}
+		// However soon after the use the service restarts, and even if the
+		// token claims to be issued in the future, it must not be accepted
+		// again.
+		restarted := newReplayGuard(used.Add(time.Millisecond))
+		for _, at := range []time.Duration{time.Millisecond, time.Second, clockSkew, time.Minute} {
+			if _, err := claimAt(restarted, claims, used.Add(at)); err == nil {
+				t.Fatalf("token with iat = use time%+v accepted %v after restart", iat.Sub(used), at)
+			}
+		}
 	}
 }
 
