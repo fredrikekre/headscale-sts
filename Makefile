@@ -20,8 +20,11 @@ CONF_DIR := /etc/headscale-sts
 CONFIG   := $(CONF_DIR)/config.yaml
 APIKEY   := $(CONF_DIR)/apikey
 
+ATTESTATION       ?= auto
+
+REPO        := fredrikekre/headscale-sts
 RELEASE_BIN := headscale-sts-$(VERSION)-linux-$(ARCH)
-RELEASE_URL := https://github.com/fredrikekre/headscale-sts/releases/download/$(VERSION)
+RELEASE_URL := https://github.com/$(REPO)/releases/download/$(VERSION)
 
 # Prefix privileged commands with sudo unless already running as root
 SUDO := $(shell test $$(id -u) -eq 0 || echo sudo)
@@ -40,14 +43,40 @@ install: $(BIN) $(UNIT) $(CONFIG) $(APIKEY)
 restart:
 	$(SUDO) systemctl restart headscale-sts
 
-# Download the release binary and verify its checksum
+# Download the release binary and its checksums
 $(RELEASE_BIN):
 	curl -fsSLO $(RELEASE_URL)/$(RELEASE_BIN)
-	curl -fsSL -o SHA256SUMS-$(VERSION) $(RELEASE_URL)/SHA256SUMS
-	sha256sum -c --ignore-missing SHA256SUMS-$(VERSION)
 
-$(BIN): $(RELEASE_BIN)
-	$(SUDO) install -m 755 -o root -g root $< $@
+SHA256SUMS-$(VERSION):
+	curl -fsSL -o $@ $(RELEASE_URL)/SHA256SUMS
+
+# Install the release binary after verifying it, right before installing, so
+# that a binary downloaded by an earlier run is verified too (under the
+# ATTESTATION policy of this run). The checksum is verified, and the build
+# provenance if the GitHub CLI is available and logged in: the checksum file
+# comes from the same release, so it only guards against corruption, while
+# the provenance attestation shows that the binary was built by the release
+# workflow from the tag of the requested VERSION. ATTESTATION=require makes the
+# provenance check mandatory and ATTESTATION=skip skips it (releases up to
+# v0.2.0 have no attestations).
+ATTEST_VERIFY := gh attestation verify $(RELEASE_BIN) --repo $(REPO) \
+	--signer-workflow $(REPO)/.github/workflows/release.yml \
+	--source-ref refs/tags/$(VERSION)
+
+$(BIN): $(RELEASE_BIN) SHA256SUMS-$(VERSION)
+	sha256sum -c --ignore-missing SHA256SUMS-$(VERSION)
+	@if [ "$(ATTESTATION)" = skip ]; then \
+		echo "warning: skipping build provenance verification (ATTESTATION=skip)"; \
+	elif command -v gh > /dev/null && gh auth status > /dev/null 2>&1; then \
+		echo '$(ATTEST_VERIFY)'; \
+		$(ATTEST_VERIFY); \
+	elif [ "$(ATTESTATION)" = require ]; then \
+		echo "error: build provenance verification requires the GitHub CLI (gh), logged in" >&2; \
+		exit 1; \
+	else \
+		echo "warning: gh is not installed or not logged in; skipping build provenance verification" >&2; \
+	fi
+	$(SUDO) install -m 755 -o root -g root $(RELEASE_BIN) $@
 
 $(UNIT): headscale-sts.service
 	$(SUDO) install -m 644 -o root -g root $< $@
