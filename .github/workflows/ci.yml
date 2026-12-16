@@ -12,6 +12,10 @@ on:
   # Called by the release workflow to gate releases on a green CI
   workflow_call:
 
+# Jobs that need more (the integration test's id-token) ask for it.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -47,8 +51,14 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    # Downloaded binaries are verified against these pinned checksums, so
+    # updating a version means updating its checksum too (from the release's
+    # checksums.txt and <tarball>.sha256 respectively).
     env:
       HEADSCALE_VERSION: "0.29.3"
+      HEADSCALE_SHA256: "8dc183758024ed7095cf610fedea0790233613c71353bc8be2715d82ba29b92c"
+      TAILSCALE_VERSION: "1.106.6"
+      TAILSCALE_SHA256: "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -58,10 +68,18 @@ jobs:
 
       - name: Install headscale and tailscale
         run: |
-          curl -fsSL -o /tmp/headscale \
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o headscale \
             "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64"
-          sudo install -m 755 /tmp/headscale /usr/local/bin/headscale
-          curl -fsSL https://tailscale.com/install.sh | sh
+          echo "${HEADSCALE_SHA256}  headscale" | sha256sum -c
+          sudo install -m 755 headscale /usr/local/bin/headscale
+
+          curl -fsSL -o tailscale.tgz \
+            "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_amd64.tgz"
+          echo "${TAILSCALE_SHA256}  tailscale.tgz" | sha256sum -c
+          tar xzf tailscale.tgz
+          sudo install -m 755 "tailscale_${TAILSCALE_VERSION}_amd64/tailscale" \
+            "tailscale_${TAILSCALE_VERSION}_amd64/tailscaled" /usr/local/bin/
 
       - name: Build
         run: go build -o headscale-sts .
