@@ -43,6 +43,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
+	// The response carries a preauth key; no proxy or client may cache it.
+	w.Header().Set("Cache-Control", "no-store")
 	rawToken, ok := bearerToken(r)
 	if !ok {
 		http.Error(w, "missing or invalid bearer token", http.StatusUnauthorized)

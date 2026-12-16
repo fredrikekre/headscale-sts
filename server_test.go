@@ -95,6 +95,9 @@ func TestHandlerSuccess(t *testing.T) {
 		if body := w.Body.String(); body != "hskey-auth-xyz" {
 			t.Errorf("%s: body = %q", path, body)
 		}
+		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q", path, cc)
+		}
 	}
 	if hs.tags[0] != "tag:logsync" {
 		t.Errorf("minted with tags %v", hs.tags)
