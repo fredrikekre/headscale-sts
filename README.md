@@ -149,9 +149,23 @@ which, via individual file targets:
 
 The apikey target never overwrites an existing file, so `make install` is
 safe to re-run (e.g. to upgrade the binary with a new `VERSION=`, or to push
-a config change; follow with `make restart`). To rotate the API key:
-`sudo rm /etc/headscale-sts/apikey && make install restart`. If the key ever
-expires (or is expired manually with `headscale apikeys expire`),
+a config change; follow with `make restart`).
+
+The API key grants full admin access to headscale. To rotate it, replace
+the key and then expire the old one, which otherwise stays valid in
+headscale until it expires on its own:
+
+```sh
+sudo headscale apikeys list     # note the prefix of the key in use
+sudo rm /etc/headscale-sts/apikey && make install restart
+# check that keys can be minted, then:
+sudo headscale apikeys expire --prefix <old prefix>
+```
+
+Rotate (and expire the old key) right away if the key may have leaked. The
+default expiration is long; to rotate regularly, create keys with a shorter
+one, e.g. `make install APIKEY_EXPIRATION=90d`. If the key expires (or is
+expired with `headscale apikeys expire`) without a replacement,
 headscale-sts starts responding 502 and the same rotation fixes it — the
 key is read at service startup only.
 

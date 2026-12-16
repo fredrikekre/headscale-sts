@@ -6,7 +6,8 @@
 # The config is installed from a local (gitignored) config.yaml, created for
 # the deployment based on config.example.yaml. The apikey target only runs
 # when the file is missing, so `make install` never rotates the key; to
-# rotate it: sudo rm /etc/headscale-sts/apikey && make install restart.
+# rotate it: sudo rm /etc/headscale-sts/apikey && make install restart, then
+# expire the old key with `headscale apikeys expire` (see the README).
 
 VERSION           ?= v0.2.0
 ARCH              ?= $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
