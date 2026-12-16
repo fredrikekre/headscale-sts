@@ -29,6 +29,10 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// maxKeyExpiry is the longest key lifetime that headscale's v2 API
+// accepts.
+const maxKeyExpiry = 90 * 24 * time.Hour
+
 // KeyParams describe the preauth key minted for a matched rule.
 type KeyParams struct {
 	// Ephemeral and Reusable are pointers so that "unset" can be
@@ -76,17 +80,23 @@ type Trust struct {
 	Rules    []Rule `yaml:"rules"`
 }
 
+// HeadscaleConfig says where headscale (>= 0.30) is and how to
+// authenticate to it: with an OAuth client secret, from client_secret_file
+// or client_secret_env (exactly one must be set).
 type HeadscaleConfig struct {
-	URL        string `yaml:"url"`
-	APIKeyFile string `yaml:"api_key_file"`
-	APIKeyEnv  string `yaml:"api_key_env"`
-	// InlineAPIKey is the removed api_key option. It is still parsed so
-	// that configs using it get a helpful error instead of an unknown
-	// field error.
+	URL              string `yaml:"url"`
+	ClientSecretFile string `yaml:"client_secret_file"`
+	ClientSecretEnv  string `yaml:"client_secret_env"`
+	// The removed API key options. They are still parsed so that a config
+	// using them fails with a helpful error instead of an unknown field
+	// error.
 	InlineAPIKey string `yaml:"api_key"`
+	APIKeyFile   string `yaml:"api_key_file"`
+	APIKeyEnv    string `yaml:"api_key_env"`
 
-	// APIKey is resolved from api_key_file or api_key_env by LoadConfig.
-	APIKey string `yaml:"-"`
+	// ClientSecret is resolved from client_secret_file or
+	// client_secret_env by LoadConfig.
+	ClientSecret string `yaml:"-"`
 }
 
 type Config struct {
@@ -95,37 +105,55 @@ type Config struct {
 	Trusts    []Trust         `yaml:"trusts"`
 }
 
-// LoadConfig parses the config file and resolves api_key_file or api_key_env
-// into the API key.
-func LoadConfig(path string) (*Config, error) {
+// parseConfigFile validates the configuration before the installer has
+// provisioned the secret or systemd has set CREDENTIALS_DIRECTORY.
+func parseConfigFile(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := ParseConfig(data)
+	return ParseConfig(data)
+}
+
+// LoadConfig parses the config file and resolves client_secret_file or
+// client_secret_env into the client secret.
+func LoadConfig(path string) (*Config, error) {
+	cfg, err := parseConfigFile(path)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case cfg.Headscale.APIKeyFile != "":
-		// Environment variables are expanded so that the config can refer
-		// to e.g. ${CREDENTIALS_DIRECTORY}/apikey when the key is passed
-		// with systemd's LoadCredential=.
-		key, err := os.ReadFile(os.ExpandEnv(cfg.Headscale.APIKeyFile))
-		if err != nil {
-			return nil, fmt.Errorf("reading api_key_file: %w", err)
-		}
-		cfg.Headscale.APIKey = strings.TrimSpace(string(key))
-		if cfg.Headscale.APIKey == "" {
-			return nil, fmt.Errorf("api_key_file %s is empty", cfg.Headscale.APIKeyFile)
-		}
-	case cfg.Headscale.APIKeyEnv != "":
-		cfg.Headscale.APIKey = strings.TrimSpace(os.Getenv(cfg.Headscale.APIKeyEnv))
-		if cfg.Headscale.APIKey == "" {
-			return nil, fmt.Errorf("api_key_env: environment variable %s is unset or empty", cfg.Headscale.APIKeyEnv)
-		}
+	hs := &cfg.Headscale
+	if hs.ClientSecret, err = readSecret("client_secret", hs.ClientSecretFile, hs.ClientSecretEnv); err != nil {
+		return nil, err
 	}
 	return cfg, nil
+}
+
+// readSecret reads the secret configured by the <option>_file or
+// <option>_env options.
+func readSecret(option, file, env string) (string, error) {
+	switch {
+	case file != "":
+		// Environment variables are expanded so that the config can refer
+		// to e.g. ${CREDENTIALS_DIRECTORY}/client-secret when the secret is
+		// passed with systemd's LoadCredential=.
+		data, err := os.ReadFile(os.ExpandEnv(file))
+		if err != nil {
+			return "", fmt.Errorf("reading %s_file: %w", option, err)
+		}
+		secret := strings.TrimSpace(string(data))
+		if secret == "" {
+			return "", fmt.Errorf("%s_file %s is empty", option, file)
+		}
+		return secret, nil
+	case env != "":
+		secret := strings.TrimSpace(os.Getenv(env))
+		if secret == "" {
+			return "", fmt.Errorf("%s_env: environment variable %s is unset or empty", option, env)
+		}
+		return secret, nil
+	}
+	return "", nil
 }
 
 // ParseConfig parses and validates the config without touching the
@@ -153,17 +181,23 @@ func (cfg *Config) validate() error {
 	if err := checkSecureURL(cfg.Headscale.URL); err != nil {
 		return fmt.Errorf("headscale.url: %w", err)
 	}
-	// The API key grants full headscale admin access; keep it out of the
-	// config file, which gets copied, shared and versioned (and which older
-	// versions of the Makefile installed world-readable).
-	if cfg.Headscale.InlineAPIKey != "" {
-		return errors.New("headscale.api_key is no longer supported since it stores the API key in the config file; use headscale.api_key_file or headscale.api_key_env")
+	// API keys (with full headscale admin access) are not supported since
+	// v0.4.0, so that the service cannot be upgraded into one that still
+	// holds an admin key: such configs fail until moved to an OAuth client.
+	for _, removed := range []struct{ option, value string }{
+		{"api_key", cfg.Headscale.InlineAPIKey},
+		{"api_key_file", cfg.Headscale.APIKeyFile},
+		{"api_key_env", cfg.Headscale.APIKeyEnv},
+	} {
+		if removed.value != "" {
+			return fmt.Errorf("headscale.%s is no longer supported: headscale-sts >= v0.4.0 authenticates as an OAuth client (headscale >= 0.30); create one with `headscale api oauth-clients create auth_keys --tags <the rules' tags>` and set headscale.client_secret_file (see the README)", removed.option)
+		}
 	}
-	if cfg.Headscale.APIKeyFile == "" && cfg.Headscale.APIKeyEnv == "" {
-		return errors.New("one of headscale.api_key_file and headscale.api_key_env is required")
-	}
-	if cfg.Headscale.APIKeyFile != "" && cfg.Headscale.APIKeyEnv != "" {
-		return errors.New("only one of headscale.api_key_file and headscale.api_key_env may be set")
+	switch {
+	case cfg.Headscale.ClientSecretFile == "" && cfg.Headscale.ClientSecretEnv == "":
+		return errors.New("one of headscale.client_secret_file and headscale.client_secret_env must be set")
+	case cfg.Headscale.ClientSecretFile != "" && cfg.Headscale.ClientSecretEnv != "":
+		return errors.New("only one of headscale.client_secret_file and headscale.client_secret_env must be set")
 	}
 	if len(cfg.Trusts) == 0 {
 		return errors.New("at least one trust is required")
@@ -197,6 +231,13 @@ func (cfg *Config) validate() error {
 					return fmt.Errorf("trusts[%d].rules[%d]: tag %q must start with \"tag:\"", i, j, tag)
 				}
 			}
+			if rule.Key.Expiry < 0 {
+				return fmt.Errorf("trusts[%d].rules[%d]: key.expiry must not be negative", i, j)
+			}
+			// headscale's v2 API refuses longer lifetimes.
+			if rule.Key.expiry() > maxKeyExpiry {
+				return fmt.Errorf("trusts[%d].rules[%d]: key.expiry must be at most 90 days (2160h)", i, j)
+			}
 		}
 	}
 	return nil
@@ -204,7 +245,7 @@ func (cfg *Config) validate() error {
 
 // checkSecureURL checks that rawURL is an https URL, or an http URL to a
 // loopback address (a local headscale, or an issuer in tests). Plain http to
-// a remote host would expose the headscale API key, or let a network attacker
+// a remote host would expose the headscale credential, or let a network attacker
 // substitute an issuer's signing keys.
 func checkSecureURL(rawURL string) error {
 	u, err := url.Parse(rawURL)

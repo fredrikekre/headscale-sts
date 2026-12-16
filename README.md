@@ -19,7 +19,7 @@ GitHub Actions              headscale-sts                headscale
       │                 iss/aud/exp/signature,               │
       │                match claims against rules            │
       │                           │                          │
-      │                           │  POST /api/v1/preauthkey │
+      │                           │  POST /api/v2/…/keys     │
       │                           ├────────────────────────► │
       │                           │ ◄──────── preauth key ───┤
       │ ◄────── preauth key ──────┤                          │
@@ -97,18 +97,38 @@ like `repository_id` and `job_workflow_ref`.
 
 Issuer and headscale URLs, the issuers' signing key (JWKS) URLs and any
 redirects must use https, except for loopback addresses such as a local
-headscale.
+headscale. Redirects from headscale are not followed at all, since the
+requests carry the credential.
 
-The headscale API key is read from a file (`api_key_file`) or an environment
-variable (`api_key_env`). It cannot be stored in the config file itself
-(the `api_key` option was removed), so that the key, which grants full
-admin access to headscale, does not end up wherever config files get
-copied.
+headscale-sts authenticates to headscale (>= 0.30) as an OAuth client
+(`client_secret_file` or `client_secret_env`). The client can only create
+auth keys, and only with its own tags (or tags those own), so a leaked
+secret cannot be used to administer headscale. It can still list and revoke
+the tailnet's auth keys, though, so keep it as safe as any credential.
+Create it with the `auth_keys` scope and every tag the rules use:
+
+```sh
+headscale api oauth-clients create auth_keys --tags tag:ci,tag:buildkite-ci
+```
+
+headscale-sts trades the secret for an access token
+(`POST /api/v2/oauth/token`, valid for an hour, limited to the `auth_keys`
+scope and reused until shortly before it expires), and mints keys with
+`POST /api/v2/tailnet/-/keys`. A rule with a tag the client does not hold
+fails with 502. An OAuth client cannot be changed, so when the rules get a
+new tag, replace the client (see [Deployment](#deployment)).
+
+The secret cannot be stored in the config file itself, so that it does not
+end up wherever config files get copied.
+
+headscale-sts up to v0.3 authenticated with an API key, which has full
+admin access to headscale, and supports headscale 0.29. Since v0.4.0, a
+config with an API key (`api_key_file` or `api_key_env`) fails to load, so
+that an upgrade cannot leave the service running with an admin key; see
+[Upgrading from v0.3](#upgrading-from-v03).
 
 Rules must mint tagged keys (`tags` is required): tagged keys are not tied
-to a headscale user, and the tag is what ACL policies key on. Requires
-headscale >= 0.29 (preauth keys must be tagged or user-owned; this service
-only creates tagged keys).
+to a headscale user, and the tag is what ACL policies key on.
 
 ## Workload usage (GitHub Actions)
 
@@ -136,65 +156,122 @@ steps:
 ## Deployment
 
 Run on the headscale host so that headscale-sts reaches headscale over
-localhost and the API key never leaves the machine. Note that headscale
-serves its API (`/api/v1/...`) on the same listener as the control
-protocol that clients connect to, so the reverse proxy in front of
-headscale must block it, as in the example below, for the API, and so the
-key, to be usable only from the host itself.
+localhost and the credential never leaves the machine. Note that headscale
+serves its API (`/api/v1/...`, `/api/v2/...`, including the OAuth token
+endpoint) on the same listener as the control protocol that clients connect
+to, so the reverse proxy in front of headscale must block it, as in the
+example below, for the API, and so the credential, to be usable only from
+the host itself.
 
 The [Makefile](Makefile) deploys everything (privileged commands run with
 sudo unless make is invoked as root):
 
 ```sh
-make install VERSION=v0.3.1
+# OAUTH_TAGS: the tags of the config's rules (those of config.example.yaml
+# here), for creating the OAuth client
+make install VERSION=v0.4.0 OAUTH_TAGS=tag:ci,tag:buildkite-ci
 ```
 
-which, via individual file targets:
+The config must use the `headscale:` block format of
+[config.example.yaml](config.example.yaml), and read the client secret from
+the file that the unit loads, on a line of its own, exactly as
 
-- downloads the release binary for the host architecture, verifies it
-  against `SHA256SUMS` and, if the [GitHub CLI](https://cli.github.com/) is
-  installed and logged in, verifies its build provenance attestation for
-  the requested release tag with `gh attestation verify`, right before
-  installing it, also if it was downloaded by an earlier run (otherwise it
-  warns; `ATTESTATION=require` makes
-  this check mandatory, `ATTESTATION=skip` skips it, which is needed for
-  releases up to v0.2.0), then installs it as
-  `/usr/local/bin/headscale-sts`
+```yaml
+  client_secret_file: "${CREDENTIALS_DIRECTORY}/client-secret"
+```
+
+The installer rejects API keys and `client_secret_env` because the unit
+only supplies the OAuth client secret as a file. `OAUTH_TAGS` is only
+needed when creating the client.
+
+On each run, `make install`
+
+- downloads the release binary for the host architecture if missing and
+  verifies its checksum against `SHA256SUMS`, even for cached downloads.
+  If the [GitHub CLI](https://cli.github.com/) is installed and logged in,
+  it also verifies the build provenance for the requested release tag with
+  `gh attestation verify`. Otherwise it warns. Use `ATTESTATION=require`
+  to require this check or `ATTESTATION=skip` to skip it.
+- runs the verified binary with `--check-config --config config.yaml` to
+  validate the configuration without reading the secret or starting the
+  service
+- creates the OAuth client if `/etc/headscale-sts/client-secret` is
+  missing, with
+  `headscale api oauth-clients create auth_keys --tags $OAUTH_TAGS`, and
+  stores the secret there (0600). headscale prints it once at creation and
+  stores it hashed, so it can never be re-read later.
+- installs the binary as `/usr/local/bin/headscale-sts` if its contents
+  differ, even if the cached release is older than the installed file
 - installs [headscale-sts.service](headscale-sts.service) (a hardened unit:
-  `DynamicUser`, with the config and the API key passed via
+  `DynamicUser`, with the config and the credential passed via
   `LoadCredential=`, exposed to the service under `$CREDENTIALS_DIRECTORY`
-  which the example config refers to)
+  which the example config refers to), re-installing it whenever it
+  changes
 - installs a locally created (gitignored) `config.yaml` — start from
   [config.example.yaml](config.example.yaml) — as
-  `/etc/headscale-sts/config.yaml` (0600), re-installing it whenever the
-  local file changes
-- generates the headscale API key with
-  `headscale apikeys create --expiration 3650d` into
-  `/etc/headscale-sts/apikey` (0600) if missing (the key is printed once at
-  creation and stored hashed by headscale, so it can never be re-read later)
+  `/etc/headscale-sts/config.yaml` (0600), re-installing it whenever its
+  contents differ from the installed file
 - enables and starts the service
 
-The apikey target never overwrites an existing file, so `make install` is
-safe to re-run (e.g. to upgrade the binary with a new `VERSION=`, or to push
-a config change; follow with `make restart`).
+If verification, configuration validation or client creation fails, the
+installed binary, unit and config remain unchanged. Re-running the installer
+preserves the client secret. Use `make install restart` to apply changes to
+a running service. The restart waits for installation to succeed even with
+parallel Make.
 
-The API key grants full admin access to headscale. To rotate it, replace
-the key and then expire the old one, which otherwise stays valid in
-headscale until it expires on its own:
+An OAuth client does not expire. To rotate it, or to give it the tags of
+new rules, replace it and then delete the old one:
 
 ```sh
-sudo headscale apikeys list     # note the prefix of the key in use
-sudo rm /etc/headscale-sts/apikey && make install restart
+sudo headscale api oauth-clients list   # note the ID of the client in use
+sudo rm /etc/headscale-sts/client-secret
+make install restart OAUTH_TAGS=tag:ci,tag:buildkite-ci
 # check that keys can be minted, then:
-sudo headscale apikeys expire --prefix <old prefix>
+sudo headscale api oauth-clients delete <old ID>
 ```
 
-Rotate (and expire the old key) right away if the key may have leaked. The
-default expiration is long; to rotate regularly, create keys with a shorter
-one, e.g. `make install APIKEY_EXPIRATION=90d`. If the key expires (or is
-expired with `headscale apikeys expire`) without a replacement,
-headscale-sts starts responding 502 and the same rotation fixes it — the
-key is read at service startup only.
+Deleting the client also revokes its access tokens; until it is replaced,
+headscale-sts responds 502. Rotate right away if the secret may have leaked.
+
+### Upgrading from v0.3
+
+headscale-sts v0.3 and earlier authenticate with an API key. The service
+keeps working with headscale 0.30, whose v1 API still accepts API keys,
+but v0.3's Makefile and README use the headscale 0.29 CLI
+(`headscale apikeys`), which 0.30 removed: with headscale 0.30, they can no
+longer create or rotate the API key. So upgrade headscale first, then move
+headscale-sts to an OAuth client instead of rotating the API key:
+
+1. Upgrade headscale to >= 0.30. The running headscale-sts v0.3 keeps
+   working with its existing API key.
+2. In `config.yaml`, check each rule's `key.expiry`. The OAuth API allows
+   at most 90 days (`2160h`). Reduce any longer lifetimes before upgrading.
+   Replace the `api_key_file` or `api_key_env` line with
+
+   ```yaml
+     client_secret_file: "${CREDENTIALS_DIRECTORY}/client-secret"
+   ```
+
+3. Create the OAuth client and install v0.4.0. Substitute the tags used
+   by your rules.
+
+   ```sh
+   make install restart VERSION=v0.4.0 OAUTH_TAGS=tag:ci,tag:buildkite-ci
+   ```
+
+4. Check that keys can be minted, then delete the API key:
+
+   ```sh
+   sudo headscale api keys list
+   sudo headscale api keys delete <prefix of the key in use>
+   sudo rm /etc/headscale-sts/apikey
+   ```
+
+If the config still has an API key, `make install` stops before changing
+anything, and v0.4.0 installed some other way refuses to start (with an
+error naming the option). headscale 0.29 has no OAuth clients, so with
+headscale 0.29 creating the client in step 3 fails, again before anything
+is installed.
 
 Front the service with the existing reverse proxy, e.g. (nginx):
 
@@ -237,7 +314,7 @@ the version, see `headscale-sts -version`) and publishes them with a
 SHA256SUMS file and build provenance attestations as a GitHub release:
 
 ```sh
-git tag v0.3.1 && git push origin v0.3.1
+git tag v0.4.0 && git push origin v0.4.0
 ```
 
 Tests run fully offline; OIDC verification is tested against a fake issuer
@@ -263,3 +340,7 @@ ISSUER=http://127.0.0.1:19999 \
 (Requires `headscale`, `tailscale`, and `tailscaled` on `PATH` or pointed to
 with the corresponding environment variables; `tailscaled` is started with
 sudo.)
+
+The test needs headscale >= 0.30, and authenticates headscale-sts with an
+OAuth client. Until 0.30 is released, CI builds headscale from a pinned
+development commit.

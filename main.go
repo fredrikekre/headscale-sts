@@ -36,11 +36,19 @@ func main() {
 	setupLogging()
 
 	configPath := flag.String("config", "/etc/headscale-sts/config.yaml", "path to the configuration file")
+	checkConfig := flag.Bool("check-config", false, "validate the configuration without reading the client secret and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(buildVersion())
 		os.Exit(0)
+	}
+	if *checkConfig {
+		if _, err := parseConfigFile(*configPath); err != nil {
+			slog.Error("checking config", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	cfg, err := LoadConfig(*configPath)

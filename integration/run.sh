@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Integration test: brings up a local headscale and headscale-sts, exchanges
+# Integration test: brings up a local headscale (>= 0.30) and headscale-sts,
+# with an OAuth client, exchanges
 # an OIDC token for a preauth key through the sts, registers a tailscale node
 # (userspace networking) with the minted key, and verifies that the node is
 # registered and tagged in headscale.
@@ -80,7 +81,6 @@ cat > "$DIR/headscale.yaml" << EOF
 server_url: $HS_URL
 listen_addr: 127.0.0.1:18080
 metrics_listen_addr: 127.0.0.1:19090
-grpc_listen_addr: 127.0.0.1:15043
 noise:
   private_key_path: $DIR/noise_private.key
 prefixes:
@@ -112,15 +112,15 @@ EOF
 HS_PID=$!
 wait_for "$HS_URL/health"
 
-say "creating a headscale API key"
-"$HEADSCALE" -c "$DIR/headscale.yaml" apikeys create --expiration 1h > "$DIR/apikey"
+say "creating a headscale OAuth client"
+"$HEADSCALE" -c "$DIR/headscale.yaml" api oauth-clients create auth_keys --tags "$TAG" > "$DIR/client-secret"
 
 say "starting headscale-sts"
 cat > "$DIR/sts.yaml" << EOF
 listen: "127.0.0.1:18470"
 headscale:
   url: "$HS_URL"
-  api_key_file: "$DIR/apikey"
+  client_secret_file: "$DIR/client-secret"
 trusts:
   - issuer: $ISSUER
     audience: $AUDIENCE

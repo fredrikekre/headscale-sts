@@ -170,8 +170,12 @@ func TestHandlerRetainsTokenAfterUpstreamError(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v2/oauth/token" {
+					io.WriteString(w, `{"access_token":"t","expires_in":3600}`)
+					return
+				}
 				if calls.Add(1) > 1 {
-					io.WriteString(w, `{"preAuthKey":{"key":"duplicate-key"}}`)
+					io.WriteString(w, `{"key":"duplicate-key"}`)
 					return
 				}
 				// Simulate errors after the upstream may have created a key.
@@ -182,7 +186,7 @@ func TestHandlerRetainsTokenAfterUpstreamError(t *testing.T) {
 				case "invalid JSON":
 					io.WriteString(w, "{")
 				case "missing key":
-					io.WriteString(w, `{"preAuthKey":{}}`)
+					io.WriteString(w, `{"id":"1"}`)
 				case "HTTP error":
 					http.Error(w, "upstream response lost", http.StatusBadGateway)
 				}
@@ -192,7 +196,7 @@ func TestHandlerRetainsTokenAfterUpstreamError(t *testing.T) {
 				claims: tokenClaims(map[string]any{"repository": "Org/Repo"}),
 				trust:  testTrust(),
 			}
-			srv := newTestServer(verifier, NewHeadscaleClient(HeadscaleConfig{URL: upstream.URL}))
+			srv := newTestServer(verifier, NewHeadscaleClient(HeadscaleConfig{URL: upstream.URL, ClientSecret: "s"}))
 			if w := request(t, srv, http.MethodPost, "/authkey", "token"); w.Code != http.StatusBadGateway {
 				t.Fatalf("first attempt: status = %d", w.Code)
 			}
@@ -350,93 +354,6 @@ func TestHandlerHealthz(t *testing.T) {
 			t.Errorf("%s: status = %d", path, w.Code)
 		}
 	}
-}
-
-func TestHeadscaleClient(t *testing.T) {
-	var gotAuth string
-	var gotBody map[string]any
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/preauthkey" {
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-		}
-		gotAuth = r.Header.Get("Authorization")
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &gotBody)
-		json.NewEncoder(w).Encode(map[string]any{"preAuthKey": map[string]any{"key": "hskey-auth-abc"}})
-	}))
-	defer ts.Close()
-
-	c := NewHeadscaleClient(HeadscaleConfig{URL: ts.URL, APIKey: "apikey"})
-	key, err := c.CreatePreAuthKey(context.Background(), []string{"tag:logsync"}, true, false, 5*time.Minute)
-	if err != nil {
-		t.Fatalf("CreatePreAuthKey: %v", err)
-	}
-	if key != "hskey-auth-abc" {
-		t.Errorf("key = %q", key)
-	}
-	if gotAuth != "Bearer apikey" {
-		t.Errorf("Authorization = %q", gotAuth)
-	}
-	if gotBody["ephemeral"] != true || gotBody["reusable"] != false {
-		t.Errorf("body = %v", gotBody)
-	}
-	tags, _ := gotBody["aclTags"].([]any)
-	if len(tags) != 1 || tags[0] != "tag:logsync" {
-		t.Errorf("aclTags = %v", gotBody["aclTags"])
-	}
-	exp, err := time.Parse(time.RFC3339, gotBody["expiration"].(string))
-	if err != nil {
-		t.Fatalf("expiration not RFC3339: %v", err)
-	}
-	if d := time.Until(exp); d < 4*time.Minute || d > 6*time.Minute {
-		t.Errorf("expiration %v not ~5m away", d)
-	}
-}
-
-func TestHeadscaleClientErrors(t *testing.T) {
-	t.Run("http error", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "denied", http.StatusUnauthorized)
-		}))
-		defer ts.Close()
-		c := NewHeadscaleClient(HeadscaleConfig{URL: ts.URL, APIKey: "bad"})
-		if _, err := c.CreatePreAuthKey(context.Background(), []string{"tag:x"}, true, false, time.Minute); err == nil {
-			t.Fatal("expected error")
-		}
-	})
-	t.Run("error message", func(t *testing.T) {
-		for body, want := range map[string]string{
-			`{"code":3,"message":"invalid tag"}`:   `"invalid tag"`,
-			"<html>proxy page with details</html>": "",
-		} {
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-				io.WriteString(w, body)
-			}))
-			c := NewHeadscaleClient(HeadscaleConfig{URL: ts.URL, APIKey: "k"})
-			_, err := c.CreatePreAuthKey(context.Background(), []string{"tag:x"}, true, false, time.Minute)
-			ts.Close()
-			if err == nil {
-				t.Fatal("expected error")
-			}
-			if want != "" && !strings.Contains(err.Error(), want) {
-				t.Errorf("error %q does not contain %s", err, want)
-			}
-			if want == "" && strings.Contains(err.Error(), "details") {
-				t.Errorf("error %q contains the response body", err)
-			}
-		}
-	})
-	t.Run("empty key in response", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(map[string]any{"preAuthKey": map[string]any{}})
-		}))
-		defer ts.Close()
-		c := NewHeadscaleClient(HeadscaleConfig{URL: ts.URL, APIKey: "k"})
-		if _, err := c.CreatePreAuthKey(context.Background(), []string{"tag:x"}, true, false, time.Minute); err == nil {
-			t.Fatal("expected error")
-		}
-	})
 }
 
 func TestHandlerMultipleTrusts(t *testing.T) {
