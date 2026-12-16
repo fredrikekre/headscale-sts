@@ -10,10 +10,34 @@ ExecStart=/usr/local/bin/headscale-sts --config %d/config.yaml
 DynamicUser=yes
 LoadCredential=config.yaml:/etc/headscale-sts/config.yaml
 LoadCredential=apikey:/etc/headscale-sts/apikey
+Restart=on-failure
+
+# Sandboxing. The service holds a headscale API key with full admin access,
+# so confine it as far as possible: it only needs to read its config and
+# credential, and to make and accept TCP connections. Check with
+# `systemd-analyze security headscale-sts`.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+UMask=0077
 ProtectSystem=strict
 ProtectHome=yes
-NoNewPrivileges=yes
-Restart=on-failure
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
