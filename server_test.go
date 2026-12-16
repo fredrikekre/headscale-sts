@@ -461,3 +461,24 @@ func TestHandlerMultipleTrusts(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimTime(t *testing.T) {
+	cases := []struct {
+		in   any
+		want int64
+		ok   bool
+	}{
+		{float64(1700000000), 1700000000, true},
+		{json.Number("1700000000"), 1700000000, true},
+		{json.Number("1700000000.75"), 1700000000, true},
+		{json.Number("1.7e9"), 1700000000, true},
+		{"1700000000", 0, false},
+		{nil, 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := claimTime(tc.in)
+		if ok != tc.ok || (ok && got.Unix() != tc.want) {
+			t.Errorf("claimTime(%#v) = (%v, %t), want (%d, %t)", tc.in, got.Unix(), ok, tc.want, tc.ok)
+		}
+	}
+}

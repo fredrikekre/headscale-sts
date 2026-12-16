@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -186,9 +187,22 @@ func (g *replayGuard) claim(claims map[string]any) (tokenID, error) {
 
 // claimTime parses a NumericDate claim (seconds since the epoch).
 func claimTime(v any) (time.Time, bool) {
-	sec, ok := v.(float64)
-	if !ok {
+	var sec float64
+	switch val := v.(type) {
+	case json.Number:
+		if i, err := val.Int64(); err == nil {
+			return time.Unix(i, 0), true
+		}
+		f, err := val.Float64()
+		if err != nil {
+			return time.Time{}, false
+		}
+		sec = f
+	case float64:
+		sec = val
+	default:
 		return time.Time{}, false
 	}
+	// A NumericDate may have a fractional part; truncate it.
 	return time.Unix(int64(sec), 0), true
 }

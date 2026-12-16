@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -174,9 +175,9 @@ func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]
 			errs = append(errs, fmt.Errorf("verifying against %s (aud %s): %w", trust.Issuer, trust.Audience, err))
 			continue
 		}
-		var claims map[string]any
-		if err := idToken.Claims(&claims); err != nil {
-			return nil, nil, fmt.Errorf("decoding claims: %w", err)
+		claims, err := decodeClaims(idToken)
+		if err != nil {
+			return nil, nil, err
 		}
 		if matchRule(trust.Rules, claims) != nil {
 			return claims, trust, nil
@@ -192,6 +193,23 @@ func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]
 		return nil, nil, errors.Join(errs...)
 	}
 	return nil, nil, fmt.Errorf("no trust configured for issuer %s", issuer)
+}
+
+// decodeClaims decodes the token's claims, keeping numbers as json.Number:
+// decoding them as float64 would round integers above 2^53, making distinct
+// numeric identifiers compare equal.
+func decodeClaims(idToken *oidc.IDToken) (map[string]any, error) {
+	var raw json.RawMessage
+	if err := idToken.Claims(&raw); err != nil {
+		return nil, fmt.Errorf("decoding claims: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var claims map[string]any
+	if err := dec.Decode(&claims); err != nil {
+		return nil, fmt.Errorf("decoding claims: %w", err)
+	}
+	return claims, nil
 }
 
 // matchRule returns the first rule whose match claims all equal the
@@ -220,7 +238,8 @@ func ruleMatches(rule *Rule, claims map[string]any) bool {
 }
 
 // claimString renders a scalar claim value for comparison. Non-scalar
-// claims (arrays, objects) never match.
+// claims (arrays, objects) never match. Verified claims hold numbers as
+// json.Number, which is compared exactly as written in the token.
 func claimString(v any) (string, bool) {
 	switch val := v.(type) {
 	case string:
