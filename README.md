@@ -146,7 +146,7 @@ The [Makefile](Makefile) deploys everything (privileged commands run with
 sudo unless make is invoked as root):
 
 ```sh
-make install VERSION=v0.2.0
+make install VERSION=v0.3.0
 ```
 
 which, via individual file targets:
