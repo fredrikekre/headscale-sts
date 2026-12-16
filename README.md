@@ -135,8 +135,12 @@ steps:
 
 ## Deployment
 
-Run on the headscale host so that the headscale API can stay bound to
-localhost and the API key never leaves the machine.
+Run on the headscale host so that headscale-sts reaches headscale over
+localhost and the API key never leaves the machine. Note that headscale
+serves its API (`/api/v1/...`) on the same listener as the control
+protocol that clients connect to, so the reverse proxy in front of
+headscale must block it, as in the example below, for the API, and so the
+key, to be usable only from the host itself.
 
 The [Makefile](Makefile) deploys everything (privileged commands run with
 sudo unless make is invoked as root):
@@ -201,6 +205,12 @@ limit_req_zone $binary_remote_addr zone=sts:1m rate=10r/s;
 location /sts/ {
     limit_req zone=sts burst=50 nodelay;
     proxy_pass http://127.0.0.1:8470;
+}
+
+# headscale's API is for local use only (the headscale CLI uses its unix
+# socket); "/api" rather than "/api/" also covers "/api" itself
+location /api {
+    return 404;
 }
 ```
 
