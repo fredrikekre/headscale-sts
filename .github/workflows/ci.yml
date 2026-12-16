@@ -5,6 +5,10 @@ on:
     branches:
       - main
   pull_request:
+  # Weekly, so that newly published vulnerabilities are caught by govulncheck
+  # without a push
+  schedule:
+    - cron: "17 5 * * 1"
   # Called by the release workflow to gate releases on a green CI
   workflow_call:
 
@@ -26,6 +30,11 @@ jobs:
 
       - name: go test
         run: go test ./...
+
+      # Checks the dependencies and the standard library of the Go toolchain
+      # pinned in go.mod (the one the release binaries are built with)
+      - name: govulncheck
+        run: go tool govulncheck ./...
 
   # End-to-end test against a local headscale, authenticated with this very
   # job's OIDC token: mints a preauth key through headscale-sts and registers
