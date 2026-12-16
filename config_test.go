@@ -12,7 +12,7 @@ const validConfig = `
 listen: "127.0.0.1:9999"
 headscale:
   url: http://127.0.0.1:8080
-  api_key_env: HEADSCALE_API_KEY
+  client_secret_env: HEADSCALE_CLIENT_SECRET
 trusts:
   - issuer: https://token.actions.githubusercontent.com
     audience: https://headscale.example.org/sts
@@ -35,8 +35,8 @@ func TestParseConfig(t *testing.T) {
 	if cfg.Listen != "127.0.0.1:9999" {
 		t.Errorf("Listen = %q", cfg.Listen)
 	}
-	if cfg.Headscale.APIKeyEnv != "HEADSCALE_API_KEY" {
-		t.Errorf("APIKeyEnv = %q", cfg.Headscale.APIKeyEnv)
+	if cfg.Headscale.ClientSecretEnv != "HEADSCALE_CLIENT_SECRET" {
+		t.Errorf("ClientSecretEnv = %q", cfg.Headscale.ClientSecretEnv)
 	}
 	rule := cfg.Trusts[0].Rules[0]
 	if rule.Match["repository"] != "Org/Repo" {
@@ -51,7 +51,7 @@ func TestParseConfigDefaults(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`
 headscale:
   url: http://127.0.0.1:8080
-  api_key_env: HEADSCALE_API_KEY
+  client_secret_env: HEADSCALE_CLIENT_SECRET
 trusts:
   - issuer: https://issuer.example.org
     audience: aud
@@ -77,109 +77,17 @@ trusts:
 	}
 }
 
-func TestLoadConfigAPIKeyFile(t *testing.T) {
+func TestLoadConfigEmptyClientSecretFile(t *testing.T) {
 	dir := t.TempDir()
-	keyfile := filepath.Join(dir, "apikey")
-	if err := os.WriteFile(keyfile, []byte("filekey\n"), 0o600); err != nil {
+	secretfile := filepath.Join(dir, "client-secret")
+	if err := os.WriteFile(secretfile, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	configfile := filepath.Join(dir, "config.yaml")
 	config := `
 headscale:
   url: http://127.0.0.1:8080
-  api_key_file: ` + keyfile + `
-trusts:
-  - issuer: https://issuer.example.org
-    audience: aud
-    rules:
-      - match: {repository: Org/Repo}
-        tags: [tag:ci]
-`
-	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(configfile)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if cfg.Headscale.APIKey != "filekey" {
-		t.Errorf("APIKey from file = %q", cfg.Headscale.APIKey)
-	}
-}
-
-// api_key_file supports env expansion, e.g. systemd's $CREDENTIALS_DIRECTORY.
-func TestLoadConfigAPIKeyFileEnvExpansion(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "apikey"), []byte("envkey"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CREDENTIALS_DIRECTORY", dir)
-	configfile := filepath.Join(dir, "config.yaml")
-	config := `
-headscale:
-  url: http://127.0.0.1:8080
-  api_key_file: ${CREDENTIALS_DIRECTORY}/apikey
-trusts:
-  - issuer: https://issuer.example.org
-    audience: aud
-    rules:
-      - match: {repository: Org/Repo}
-        tags: [tag:ci]
-`
-	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(configfile)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if cfg.Headscale.APIKey != "envkey" {
-		t.Errorf("APIKey = %q", cfg.Headscale.APIKey)
-	}
-}
-
-func TestLoadConfigAPIKeyEnv(t *testing.T) {
-	dir := t.TempDir()
-	configfile := filepath.Join(dir, "config.yaml")
-	config := `
-headscale:
-  url: http://127.0.0.1:8080
-  api_key_env: TEST_HEADSCALE_API_KEY
-trusts:
-  - issuer: https://issuer.example.org
-    audience: aud
-    rules:
-      - match: {repository: Org/Repo}
-        tags: [tag:ci]
-`
-	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TEST_HEADSCALE_API_KEY", "envkey\n")
-	cfg, err := LoadConfig(configfile)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if cfg.Headscale.APIKey != "envkey" {
-		t.Errorf("APIKey = %q", cfg.Headscale.APIKey)
-	}
-	t.Setenv("TEST_HEADSCALE_API_KEY", "")
-	if _, err := LoadConfig(configfile); err == nil || !strings.Contains(err.Error(), "TEST_HEADSCALE_API_KEY") {
-		t.Errorf("empty api_key_env: err = %v", err)
-	}
-}
-
-func TestLoadConfigEmptyAPIKeyFile(t *testing.T) {
-	dir := t.TempDir()
-	keyfile := filepath.Join(dir, "apikey")
-	if err := os.WriteFile(keyfile, []byte("\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	configfile := filepath.Join(dir, "config.yaml")
-	config := `
-headscale:
-  url: http://127.0.0.1:8080
-  api_key_file: ` + keyfile + `
+  client_secret_file: ` + secretfile + `
 trusts:
   - issuer: https://issuer.example.org
     audience: aud
@@ -191,7 +99,7 @@ trusts:
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(configfile); err == nil || !strings.Contains(err.Error(), "empty") {
-		t.Errorf("empty api_key_file: err = %v", err)
+		t.Errorf("empty client_secret_file: err = %v", err)
 	}
 }
 
@@ -217,7 +125,7 @@ func TestParseConfigErrors(t *testing.T) {
 	}{
 		"missing headscale url": {
 			config: `
-headscale: {api_key_env: HEADSCALE_API_KEY}
+headscale: {client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     audience: a
@@ -225,7 +133,7 @@ trusts:
 `,
 			wantErr: "headscale.url",
 		},
-		"missing api key": {
+		"missing client secret": {
 			config: `
 headscale: {url: http://127.0.0.1:8080}
 trusts:
@@ -233,31 +141,11 @@ trusts:
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
-			wantErr: "api_key",
-		},
-		"inline api key": {
-			config: `
-headscale: {url: http://127.0.0.1:8080, api_key: secret}
-trusts:
-  - issuer: https://i
-    audience: a
-    rules: [{match: {r: v}, tags: [tag:ci]}]
-`,
-			wantErr: "api_key is no longer supported",
-		},
-		"both api key file and env": {
-			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: E, api_key_file: /nonexistent}
-trusts:
-  - issuer: https://i
-    audience: a
-    rules: [{match: {r: v}, tags: [tag:ci]}]
-`,
-			wantErr: "only one of",
+			wantErr: "one of headscale.client_secret_file and headscale.client_secret_env must be set",
 		},
 		"remote http headscale": {
 			config: `
-headscale: {url: http://headscale.example.org, api_key_env: E}
+headscale: {url: http://headscale.example.org, client_secret_env: E}
 trusts:
   - issuer: https://i
     audience: a
@@ -267,7 +155,7 @@ trusts:
 		},
 		"remote http issuer": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: E}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: E}
 trusts:
   - issuer: http://issuer.example.org
     audience: a
@@ -277,7 +165,7 @@ trusts:
 		},
 		"relative issuer": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: E}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: E}
 trusts:
   - issuer: issuer.example.org
     audience: a
@@ -286,12 +174,12 @@ trusts:
 			wantErr: "not an absolute URL",
 		},
 		"no trusts": {
-			config:  `headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}`,
+			config:  `headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}`,
 			wantErr: "at least one trust",
 		},
 		"missing audience": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     rules: [{match: {r: v}, tags: [tag:ci]}]
@@ -300,7 +188,7 @@ trusts:
 		},
 		"empty match": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     audience: a
@@ -310,7 +198,7 @@ trusts:
 		},
 		"no tags": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     audience: a
@@ -320,7 +208,7 @@ trusts:
 		},
 		"bad tag prefix": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     audience: a
@@ -330,7 +218,7 @@ trusts:
 		},
 		"unknown field": {
 			config: `
-headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, client_secret_env: HEADSCALE_CLIENT_SECRET}
 trusts:
   - issuer: https://i
     audience: a
@@ -368,6 +256,128 @@ func TestCheckSecureURL(t *testing.T) {
 	} {
 		if err := checkSecureURL(bad); err == nil {
 			t.Errorf("checkSecureURL(%q): expected error", bad)
+		}
+	}
+}
+
+func TestLoadConfigClientSecretFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	if err := os.WriteFile(filepath.Join(dir, "client-secret"), []byte("hskey-client-id-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configfile := filepath.Join(dir, "config.yaml")
+	config := `
+headscale:
+  url: http://127.0.0.1:8080
+  client_secret_file: ${CREDENTIALS_DIRECTORY}/client-secret
+trusts:
+  - issuer: https://issuer.example.org
+    audience: aud
+    rules:
+      - match: {repository: Org/Repo}
+        tags: [tag:ci]
+`
+	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(configfile)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Headscale.ClientSecret != "hskey-client-id-secret" {
+		t.Errorf("ClientSecret = %q", cfg.Headscale.ClientSecret)
+	}
+	if _, ok := NewHeadscaleClient(cfg.Headscale).(*oauthClient); !ok {
+		t.Error("a client secret should make an OAuth client")
+	}
+}
+
+func TestLoadConfigClientSecretEnv(t *testing.T) {
+	dir := t.TempDir()
+	configfile := filepath.Join(dir, "config.yaml")
+	config := `
+headscale:
+  url: http://127.0.0.1:8080
+  client_secret_env: TEST_HEADSCALE_CLIENT_SECRET
+trusts:
+  - issuer: https://issuer.example.org
+    audience: aud
+    rules:
+      - match: {repository: Org/Repo}
+        tags: [tag:ci]
+`
+	if err := os.WriteFile(configfile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_HEADSCALE_CLIENT_SECRET", "envsecret")
+	cfg, err := LoadConfig(configfile)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Headscale.ClientSecret != "envsecret" {
+		t.Errorf("ClientSecret = %q", cfg.Headscale.ClientSecret)
+	}
+	t.Setenv("TEST_HEADSCALE_CLIENT_SECRET", "")
+	if _, err := LoadConfig(configfile); err == nil || !strings.Contains(err.Error(), "client_secret_env") {
+		t.Errorf("empty client_secret_env: err = %v", err)
+	}
+}
+
+func TestParseConfigCredentialConflicts(t *testing.T) {
+	config := `
+headscale: {url: http://127.0.0.1:8080, client_secret_env: E, client_secret_file: /nonexistent}
+trusts:
+  - issuer: https://i
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`
+	if _, err := ParseConfig([]byte(config)); err == nil || !strings.Contains(err.Error(), "only one of") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A config with an API key, e.g. from before v0.4.0, must fail to load,
+// with or without a client secret, so that the service does not start
+// with an admin key after an upgrade.
+func TestParseConfigRemovedAPIKey(t *testing.T) {
+	for _, option := range []string{"api_key", "api_key_file", "api_key_env"} {
+		for _, secret := range []string{"", ", client_secret_file: /f"} {
+			config := `
+headscale: {url: http://127.0.0.1:8080, ` + option + `: K` + secret + `}
+trusts:
+  - issuer: https://i
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`
+			want := "headscale." + option + " is no longer supported"
+			if _, err := ParseConfig([]byte(config)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s%s: err = %v, want %q", option, secret, err, want)
+			}
+		}
+	}
+}
+
+func TestParseConfigKeyExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		credential, expiry, err string
+	}{
+		{"client_secret_env: S", "-1m", "must not be negative"},
+		{"client_secret_env: S", "2160h", ""},
+		{"client_secret_env: S", "2160h1s", "at most 90 days"},
+		{"client_secret_file: /f", "2161h", "at most 90 days"},
+		{"client_secret_env: S", "0s", ""},
+	} {
+		config := `
+headscale: {url: http://127.0.0.1:8080, ` + tc.credential + `}
+trusts:
+  - issuer: https://i
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci], key: {expiry: ` + tc.expiry + `}}]
+`
+		_, err := ParseConfig([]byte(config))
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s, expiry %s: err = %v, want %q", tc.credential, tc.expiry, err, tc.err)
 		}
 	}
 }
