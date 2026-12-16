@@ -79,7 +79,8 @@ Trusts and their rules are evaluated in configuration order; the first matching
 rule from a trust that verifies the token wins. A verified token with no matching
 rule receives 403, even if verification against other trusts fails.
 
-Only scalar claims can be matched (arrays and objects never match). Note
+Only scalar claims can be matched (arrays and objects never match);
+numeric claims are compared exactly as written in the token. Note
 that on GitHub the `sub` format is repo-customizable; prefer explicit claims
 like `repository` and `ref`.
 

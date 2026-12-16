@@ -426,3 +426,28 @@ func TestInsecureRedirectRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestVerifyLargeNumericClaims(t *testing.T) {
+	issuer := newFakeIssuer(t)
+	v := NewOIDCVerifier([]Trust{{
+		Issuer:   issuer.server.URL,
+		Audience: "aud",
+		Rules:    []Rule{{Match: map[string]string{"owner_id": "9007199254740993"}, Tags: []string{"tag:ci"}}},
+	}})
+	// 2^53 + 1 and 2^53 are the same float64.
+	for id, match := range map[string]bool{"9007199254740993": true, "9007199254740992": false} {
+		claims, trust, err := v.Verify(context.Background(), issuer.sign(t, map[string]any{
+			"aud": "aud", "owner_id": json.Number(id),
+		}))
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if got := matchRule(trust.Rules, claims) != nil; got != match {
+			t.Errorf("owner_id %s: matched = %t, want %t", id, got, match)
+		}
+		// Timestamps are decoded as json.Number too.
+		if _, ok := claimTime(claims["iat"]); !ok {
+			t.Errorf("iat %#v not parsed", claims["iat"])
+		}
+	}
+}
