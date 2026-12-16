@@ -83,6 +83,10 @@ Only scalar claims can be matched (arrays and objects never match). Note
 that on GitHub the `sub` format is repo-customizable; prefer explicit claims
 like `repository` and `ref`.
 
+Issuer and headscale URLs, the issuers' signing key (JWKS) URLs and any
+redirects must use https, except for loopback addresses such as a local
+headscale.
+
 The headscale API key is read from a file (`api_key_file`) or an environment
 variable (`api_key_env`). It cannot be stored in the config file itself
 (the `api_key` option was removed), so that the key, which grants full

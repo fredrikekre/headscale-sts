@@ -26,7 +26,7 @@ func NewHeadscaleClient(cfg HeadscaleConfig) HeadscaleClient {
 	return &headscaleClient{
 		baseURL: strings.TrimRight(cfg.URL, "/"),
 		apiKey:  cfg.APIKey,
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client:  &http.Client{Timeout: 10 * time.Second, CheckRedirect: secureRedirects},
 	}
 }
 

@@ -219,7 +219,7 @@ func TestParseConfigErrors(t *testing.T) {
 			config: `
 headscale: {api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
@@ -227,9 +227,9 @@ trusts:
 		},
 		"missing api key": {
 			config: `
-headscale: {url: http://x}
+headscale: {url: http://127.0.0.1:8080}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
@@ -237,9 +237,9 @@ trusts:
 		},
 		"inline api key": {
 			config: `
-headscale: {url: http://x, api_key: secret}
+headscale: {url: http://127.0.0.1:8080, api_key: secret}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
@@ -247,32 +247,62 @@ trusts:
 		},
 		"both api key file and env": {
 			config: `
-headscale: {url: http://x, api_key_env: E, api_key_file: /nonexistent}
+headscale: {url: http://127.0.0.1:8080, api_key_env: E, api_key_file: /nonexistent}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
 			wantErr: "only one of",
 		},
+		"remote http headscale": {
+			config: `
+headscale: {url: http://headscale.example.org, api_key_env: E}
+trusts:
+  - issuer: https://i
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`,
+			wantErr: "must use https",
+		},
+		"remote http issuer": {
+			config: `
+headscale: {url: http://127.0.0.1:8080, api_key_env: E}
+trusts:
+  - issuer: http://issuer.example.org
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`,
+			wantErr: "must use https",
+		},
+		"relative issuer": {
+			config: `
+headscale: {url: http://127.0.0.1:8080, api_key_env: E}
+trusts:
+  - issuer: issuer.example.org
+    audience: a
+    rules: [{match: {r: v}, tags: [tag:ci]}]
+`,
+			wantErr: "not an absolute URL",
+		},
 		"no trusts": {
-			config:  `headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}`,
+			config:  `headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}`,
 			wantErr: "at least one trust",
 		},
 		"missing audience": {
 			config: `
-headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     rules: [{match: {r: v}, tags: [tag:ci]}]
 `,
 			wantErr: "audience",
 		},
 		"empty match": {
 			config: `
-headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{tags: [tag:ci]}]
 `,
@@ -280,9 +310,9 @@ trusts:
 		},
 		"no tags": {
 			config: `
-headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}}]
 `,
@@ -290,9 +320,9 @@ trusts:
 		},
 		"bad tag prefix": {
 			config: `
-headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [logsync]}]
 `,
@@ -300,9 +330,9 @@ trusts:
 		},
 		"unknown field": {
 			config: `
-headscale: {url: http://x, api_key_env: HEADSCALE_API_KEY}
+headscale: {url: http://127.0.0.1:8080, api_key_env: HEADSCALE_API_KEY}
 trusts:
-  - issuer: i
+  - issuer: https://i
     audience: a
     rules: [{match: {r: v}, tags: [tag:ci]}]
 bogus: field
@@ -320,5 +350,24 @@ bogus: field
 				t.Errorf("error %q does not contain %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestCheckSecureURL(t *testing.T) {
+	for _, ok := range []string{
+		"https://issuer.example.org", "https://1.2.3.4:8443/path",
+		"http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080", "http://127.1.2.3",
+	} {
+		if err := checkSecureURL(ok); err != nil {
+			t.Errorf("checkSecureURL(%q): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"http://issuer.example.org", "http://10.0.0.1:8080", "http://localhost.example.org",
+		"ftp://issuer.example.org", "issuer.example.org", "", "https://",
+	} {
+		if err := checkSecureURL(bad); err == nil {
+			t.Errorf("checkSecureURL(%q): expected error", bad)
+		}
 	}
 }

@@ -3,6 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -147,6 +150,9 @@ func (cfg *Config) validate() error {
 	if cfg.Headscale.URL == "" {
 		return errors.New("headscale.url is required")
 	}
+	if err := checkSecureURL(cfg.Headscale.URL); err != nil {
+		return fmt.Errorf("headscale.url: %w", err)
+	}
 	// The API key grants full headscale admin access; keep it out of the
 	// config file, which gets copied, shared and versioned (and which older
 	// versions of the Makefile installed world-readable).
@@ -165,6 +171,9 @@ func (cfg *Config) validate() error {
 	for i, trust := range cfg.Trusts {
 		if trust.Issuer == "" {
 			return fmt.Errorf("trusts[%d]: issuer is required", i)
+		}
+		if err := checkSecureURL(trust.Issuer); err != nil {
+			return fmt.Errorf("trusts[%d]: issuer: %w", i, err)
 		}
 		if trust.Audience == "" {
 			return fmt.Errorf("trusts[%d]: audience is required", i)
@@ -189,6 +198,51 @@ func (cfg *Config) validate() error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// checkSecureURL checks that rawURL is an https URL, or an http URL to a
+// loopback address (a local headscale, or an issuer in tests). Plain http to
+// a remote host would expose the headscale API key, or let a network attacker
+// substitute an issuer's signing keys.
+func checkSecureURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if u.Host == "" {
+		return fmt.Errorf("%q is not an absolute URL", rawURL)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopback(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("%q must use https (http is only allowed for loopback addresses)", rawURL)
+	default:
+		return fmt.Errorf("%q must be an https URL", rawURL)
+	}
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// secureRedirects is an http.Client CheckRedirect function that refuses
+// redirects to URLs that checkSecureURL rejects.
+func secureRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if err := checkSecureURL(req.URL.String()); err != nil {
+		return fmt.Errorf("refusing redirect: %w", err)
 	}
 	return nil
 }
