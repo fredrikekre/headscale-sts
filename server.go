@@ -66,7 +66,7 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 	// so concurrent requests with the same token cannot both succeed. Keep
 	// it claimed on errors too: headscale may have created a key even if
 	// its response was lost.
-	id, err := s.replay.claim(claims, time.Now())
+	id, err := s.replay.claim(claims)
 	if err != nil {
 		log.Printf("token rejected: issuer=%s sub=%v jti=%v: %v", trust.Issuer, claims["sub"], claims["jti"], err)
 		http.Error(w, "token rejected", http.StatusUnauthorized)
@@ -98,28 +98,39 @@ func bearerToken(r *http.Request) (string, bool) {
 }
 
 // replayGuard rejects tokens that have already been used to mint a key. Used
-// tokens, identified by iss and jti (jti is only unique per issuer), are kept in memory until the token expires, which is enough for
-// a single instance. The set is lost on restart, so tokens issued before the
-// guard was created are rejected as well.
+// tokens, identified by iss and jti (jti is only unique per issuer), are kept
+// in memory until the token expires. The state is per process, so only a
+// single instance of the service may run against a headscale server.
+//
+// The set is lost on restart, so tokens that may have been used before the
+// guard was created are rejected: a token that the guard accepts at time t has
+// iat <= t+clockSkew, so requiring iat >= started+clockSkew for any token
+// accepted after a restart rejects every token accepted before it.
 type replayGuard struct {
 	started time.Time
+	now     func() time.Time
 
 	mu   sync.Mutex
 	seen map[tokenID]time.Time // -> token expiry
 }
+
+// clockSkew is the tolerated amount by which an issuer's clock may be ahead
+// of the local clock. It is also the time after startup during which tokens
+// are rejected (see replayGuard).
+const clockSkew = 5 * time.Second
 
 type tokenID struct {
 	iss, jti string
 }
 
 func newReplayGuard(started time.Time) *replayGuard {
-	return &replayGuard{started: started, seen: make(map[tokenID]time.Time)}
+	return &replayGuard{started: started, now: time.Now, seen: make(map[tokenID]time.Time)}
 }
 
 // claim records the token as used and returns its ID, or returns an error if
-// the token has no jti, was issued before the guard was created, or has
-// already been used.
-func (g *replayGuard) claim(claims map[string]any, now time.Time) (tokenID, error) {
+// the token has no jti, was issued before the guard was created (or in the
+// future), has expired, or has already been used.
+func (g *replayGuard) claim(claims map[string]any) (tokenID, error) {
 	iss, _ := claims["iss"].(string)
 	jti, _ := claims["jti"].(string)
 	if iss == "" || jti == "" {
@@ -129,11 +140,6 @@ func (g *replayGuard) claim(claims map[string]any, now time.Time) (tokenID, erro
 	if !ok {
 		return tokenID{}, errors.New("token has no iat")
 	}
-	// Keep the full startup time: truncating it would admit tokens used
-	// before a restart in the same second.
-	if iat.Before(g.started) {
-		return tokenID{}, errors.New("token issued before service start")
-	}
 	exp, ok := claimTime(claims["exp"])
 	if !ok {
 		return tokenID{}, errors.New("token has no exp")
@@ -142,8 +148,25 @@ func (g *replayGuard) claim(claims map[string]any, now time.Time) (tokenID, erro
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Read the clock under the lock: with a time read before waiting for
+	// the lock, another request could prune this token's entry using a
+	// later time while this one still considers the token unexpired.
+	now := g.now()
+	// Keep the full startup time: truncating it would admit tokens used
+	// before a restart in the same second.
+	if iat.Before(g.started.Add(clockSkew)) {
+		return tokenID{}, errors.New("token issued before service start")
+	}
+	if iat.After(now.Add(clockSkew)) {
+		return tokenID{}, errors.New("token issued in the future")
+	}
+	// The verifier checked exp too, but at an earlier time: the token may
+	// have expired since, and its entry may have been pruned.
+	if !now.Before(exp) {
+		return tokenID{}, errors.New("token expired")
+	}
 	for seen, e := range g.seen {
-		if now.After(e) {
+		if !now.Before(e) {
 			delete(g.seen, seen)
 		}
 	}
