@@ -9,14 +9,19 @@ listen: "127.0.0.1:8470"
 headscale:
   # The headscale API; localhost when running on the headscale host.
   url: "http://127.0.0.1:8080"
-  # API key from `headscale apikeys create`, read from a file
-  # (api_key_file) or an environment variable (api_key_env); exactly one must
-  # be set. The key cannot be put in this file itself. Environment variables
-  # in api_key_file are expanded: with the bundled systemd unit (DynamicUser +
-  # LoadCredential) the key from /etc/headscale-sts/apikey is exposed to the
-  # service under $CREDENTIALS_DIRECTORY.
-  api_key_file: "${CREDENTIALS_DIRECTORY}/apikey"
-  # api_key_env: HEADSCALE_API_KEY
+  # The OAuth client secret (headscale >= 0.30), read from a file or an
+  # environment variable; exactly one of the two options must be set, and
+  # the secret cannot be put in this file itself. Environment variables in
+  # client_secret_file are expanded: with the bundled systemd unit
+  # (DynamicUser + LoadCredential) the file in /etc/headscale-sts is exposed
+  # to the service under $CREDENTIALS_DIRECTORY.
+  #
+  # For `make install`, keep this block format and the client_secret_file
+  # line as written (the unit cannot supply client_secret_env). It creates
+  # the client with `make install OAUTH_TAGS=...`; otherwise create it with
+  # `headscale api oauth-clients create auth_keys --tags <the rules' tags>`.
+  client_secret_file: "${CREDENTIALS_DIRECTORY}/client-secret"
+  # client_secret_env: HEADSCALE_CLIENT_SECRET
 
 trusts:
   # GitHub Actions jobs (with `permissions: id-token: write`) request a
@@ -44,7 +49,8 @@ trusts:
           job_workflow_ref: fredrikekre/headscale-sts/.github/workflows/deploy.yml@refs/heads/main
           ref: refs/heads/main
         tags: [tag:ci]
-        # Optional; the defaults are as follows.
+        # Optional; the defaults are as follows. The expiry can be at most
+        # 90 days (2160h).
         key:
           ephemeral: true
           reusable: false

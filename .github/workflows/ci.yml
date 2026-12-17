@@ -35,6 +35,9 @@ jobs:
       - name: go test
         run: go test ./...
 
+      - name: Test installer
+        run: ./integration/install.sh
+
       # Checks the dependencies and the standard library of the Go toolchain
       # pinned in go.mod (the one the release binaries are built with)
       - name: govulncheck
@@ -47,16 +50,18 @@ jobs:
     runs-on: ubuntu-latest
     # OIDC tokens are not issued to pull requests from forks
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       id-token: write
       contents: read
     # Downloaded binaries are verified against these pinned checksums, so
     # updating a version means updating its checksum too (from the release's
-    # checksums.txt and <tarball>.sha256 respectively).
+    # checksums.txt and <tarball>.sha256 respectively). headscale 0.30, the
+    # first release with OAuth clients, is only out as a pre-release so far;
+    # switch to 0.30.0 once it is released.
     env:
-      HEADSCALE_VERSION: "0.29.3"
-      HEADSCALE_SHA256: "8dc183758024ed7095cf610fedea0790233613c71353bc8be2715d82ba29b92c"
+      HEADSCALE_VERSION: "0.30.0-alpha.1"
+      HEADSCALE_SHA256: "a4ec197f40f6ee4320be501c07a3395077da98abe175328cc46eaa6c1d3566fe"
       TAILSCALE_VERSION: "1.106.6"
       TAILSCALE_SHA256: "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
     steps:
@@ -73,6 +78,7 @@ jobs:
             "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64"
           echo "${HEADSCALE_SHA256}  headscale" | sha256sum -c
           sudo install -m 755 headscale /usr/local/bin/headscale
+          headscale version
 
           curl -fsSL -o tailscale.tgz \
             "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_amd64.tgz"
