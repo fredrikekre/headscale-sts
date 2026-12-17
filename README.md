@@ -342,5 +342,5 @@ with the corresponding environment variables; `tailscaled` is started with
 sudo.)
 
 The test needs headscale >= 0.30, and authenticates headscale-sts with an
-OAuth client. Until 0.30 is released, CI builds headscale from a pinned
-development commit.
+OAuth client. Until 0.30 is released, CI uses the 0.30.0-alpha.1
+pre-release.

@@ -57,13 +57,11 @@ jobs:
     # Downloaded binaries are verified against these pinned checksums, so
     # updating a version means updating its checksum too (from the release's
     # checksums.txt and <tarball>.sha256 respectively). headscale 0.30, the
-    # first release with OAuth clients, is not out yet, so headscale is
-    # built from HEADSCALE_COMMIT if set; once 0.30 is released, unset it
-    # and set HEADSCALE_VERSION and HEADSCALE_SHA256.
+    # first release with OAuth clients, is only out as a pre-release so far;
+    # switch to 0.30.0 once it is released.
     env:
-      HEADSCALE_COMMIT: c2cac445a6946761fe5c0acdf83d2ac63ecce08f
-      HEADSCALE_VERSION: ""
-      HEADSCALE_SHA256: ""
+      HEADSCALE_VERSION: "0.30.0-alpha.1"
+      HEADSCALE_SHA256: "a4ec197f40f6ee4320be501c07a3395077da98abe175328cc46eaa6c1d3566fe"
       TAILSCALE_VERSION: "1.106.6"
       TAILSCALE_SHA256: "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
     steps:
@@ -76,16 +74,9 @@ jobs:
       - name: Install headscale and tailscale
         run: |
           cd "$RUNNER_TEMP"
-          if [ -n "$HEADSCALE_COMMIT" ]; then
-            git init -q headscale-src
-            git -C headscale-src fetch -q --depth 1 https://github.com/juanfont/headscale "$HEADSCALE_COMMIT"
-            git -C headscale-src checkout -q FETCH_HEAD
-            (cd headscale-src && go build -o ../headscale ./cmd/headscale)
-          else
-            curl -fsSL -o headscale \
-              "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64"
-            echo "${HEADSCALE_SHA256}  headscale" | sha256sum -c
-          fi
+          curl -fsSL -o headscale \
+            "https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64"
+          echo "${HEADSCALE_SHA256}  headscale" | sha256sum -c
           sudo install -m 755 headscale /usr/local/bin/headscale
           headscale version
 
