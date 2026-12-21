@@ -125,7 +125,7 @@ func TestVerifyValidToken(t *testing.T) {
 		Rules:    []Rule{{Match: map[string]string{"repository": "Org/Repo"}, Tags: []string{"tag:ci"}}},
 	}})
 
-	claims, trust, err := v.Verify(context.Background(), issuer.sign(t, githubClaims(audience)))
+	claims, trust, err := v.Verify(context.Background(), issuer.sign(t, githubClaims(audience)), "")
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestVerifyRejections(t *testing.T) {
 
 	t.Run("wrong audience", func(t *testing.T) {
 		token := issuer.sign(t, githubClaims("https://something-else.example.org"))
-		if _, _, err := v.Verify(ctx, token); err == nil {
+		if _, _, err := v.Verify(ctx, token, ""); err == nil {
 			t.Fatal("expected audience error")
 		}
 	})
@@ -158,7 +158,7 @@ func TestVerifyRejections(t *testing.T) {
 	t.Run("expired token", func(t *testing.T) {
 		claims := githubClaims(audience)
 		claims["exp"] = time.Now().Add(-time.Hour).Unix()
-		if _, _, err := v.Verify(ctx, issuer.sign(t, claims)); err == nil {
+		if _, _, err := v.Verify(ctx, issuer.sign(t, claims), ""); err == nil {
 			t.Fatal("expected expiry error")
 		}
 	})
@@ -166,7 +166,7 @@ func TestVerifyRejections(t *testing.T) {
 	t.Run("untrusted issuer", func(t *testing.T) {
 		claims := githubClaims(audience)
 		claims["iss"] = other.server.URL
-		if _, _, err := v.Verify(ctx, other.sign(t, claims)); err == nil {
+		if _, _, err := v.Verify(ctx, other.sign(t, claims), ""); err == nil {
 			t.Fatal("expected untrusted issuer error")
 		}
 	})
@@ -175,13 +175,13 @@ func TestVerifyRejections(t *testing.T) {
 		// Token claims issuer.server.URL as iss but is signed by other's key.
 		claims := githubClaims(audience)
 		claims["iss"] = issuer.server.URL
-		if _, _, err := v.Verify(ctx, other.sign(t, claims)); err == nil {
+		if _, _, err := v.Verify(ctx, other.sign(t, claims), ""); err == nil {
 			t.Fatal("expected signature error")
 		}
 	})
 
 	t.Run("garbage token", func(t *testing.T) {
-		if _, _, err := v.Verify(ctx, "not-a-token"); err == nil {
+		if _, _, err := v.Verify(ctx, "not-a-token", ""); err == nil {
 			t.Fatal("expected parse error")
 		}
 	})
@@ -349,7 +349,7 @@ func TestJWKSRefreshRateLimit(t *testing.T) {
 		Rules:    []Rule{{Match: map[string]string{"repository": "Org/Repo"}, Tags: []string{"tag:ci"}}},
 	}}).(*oidcVerifier)
 	ctx := context.Background()
-	if _, _, err := v.Verify(ctx, issuer.sign(t, githubClaims(audience))); err != nil {
+	if _, _, err := v.Verify(ctx, issuer.sign(t, githubClaims(audience)), ""); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 	if n := issuer.jwksCalls.Load(); n != 1 {
@@ -363,7 +363,7 @@ func TestJWKSRefreshRateLimit(t *testing.T) {
 		attacker.rotate(t, fmt.Sprintf("unknown-%d", i))
 		claims := githubClaims(audience)
 		claims["iss"] = issuer.server.URL
-		if _, _, err := v.Verify(ctx, attacker.sign(t, claims)); err == nil {
+		if _, _, err := v.Verify(ctx, attacker.sign(t, claims), ""); err == nil {
 			t.Fatal("token signed with unknown key accepted")
 		}
 	}
@@ -374,7 +374,7 @@ func TestJWKSRefreshRateLimit(t *testing.T) {
 	// A rotated key is picked up once the refresh interval has passed.
 	issuer.rotate(t, "key-2")
 	token := issuer.sign(t, githubClaims(audience))
-	if _, _, err := v.Verify(ctx, token); err == nil {
+	if _, _, err := v.Verify(ctx, token, ""); err == nil {
 		t.Fatal("expected rotated key to be unknown within the refresh interval")
 	}
 	v.mu.Lock()
@@ -383,7 +383,7 @@ func TestJWKSRefreshRateLimit(t *testing.T) {
 	keySet.mu.Lock()
 	keySet.lastAttempt = time.Now().Add(-jwksMinRefreshInterval)
 	keySet.mu.Unlock()
-	if _, _, err := v.Verify(ctx, token); err != nil {
+	if _, _, err := v.Verify(ctx, token, ""); err != nil {
 		t.Fatalf("Verify with rotated key: %v", err)
 	}
 	if n := issuer.jwksCalls.Load(); n != 2 {
@@ -438,7 +438,7 @@ func TestVerifyLargeNumericClaims(t *testing.T) {
 	for id, match := range map[string]bool{"9007199254740993": true, "9007199254740992": false} {
 		claims, trust, err := v.Verify(context.Background(), issuer.sign(t, map[string]any{
 			"aud": "aud", "owner_id": json.Number(id),
-		}))
+		}), "")
 		if err != nil {
 			t.Fatalf("Verify: %v", err)
 		}

@@ -16,7 +16,15 @@ import (
 
 // HeadscaleClient mints preauth keys.
 type HeadscaleClient interface {
-	CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (string, error)
+	CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (PreAuthKey, error)
+}
+
+// PreAuthKey is a preauth key headscale created.
+type PreAuthKey struct {
+	ID         string
+	Key        string
+	Created    time.Time
+	Expiration time.Time
 }
 
 // NewHeadscaleClient returns a client that authenticates to headscale as
@@ -175,10 +183,11 @@ func (c *oauthClient) forgetToken(token string) {
 	}
 }
 
-func (c *oauthClient) CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (string, error) {
+func (c *oauthClient) CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (PreAuthKey, error) {
 	// headscale counts expirySeconds in whole seconds and takes 0 to mean 90
 	// days, so round up, to at least a second.
 	expirySeconds := max(1, int64(math.Ceil(expiry.Seconds())))
+	requested := c.now().UTC()
 	reqBody, err := json.Marshal(map[string]any{
 		"capabilities": map[string]any{
 			"devices": map[string]any{
@@ -193,16 +202,16 @@ func (c *oauthClient) CreatePreAuthKey(ctx context.Context, tags []string, ephem
 		"description":   "headscale-sts",
 	})
 	if err != nil {
-		return "", err
+		return PreAuthKey{}, err
 	}
 	for attempt := 1; ; attempt++ {
 		token, err := c.accessToken(ctx)
 		if err != nil {
-			return "", err
+			return PreAuthKey{}, err
 		}
 		status, body, err := post(ctx, c.client, c.baseURL+"/api/v2/tailnet/-/keys", "application/json", token, reqBody)
 		if err != nil {
-			return "", err
+			return PreAuthKey{}, err
 		}
 		// headscale refuses an access token that is no longer valid (e.g.
 		// revoked along with its client) before creating anything, so it is
@@ -212,18 +221,29 @@ func (c *oauthClient) CreatePreAuthKey(ctx context.Context, tags []string, ephem
 			continue
 		}
 		if status.code != http.StatusOK {
-			return "", status.err(body)
+			return PreAuthKey{}, status.err(body)
 		}
 		var parsed struct {
-			Key string `json:"key"`
+			ID      string    `json:"id"`
+			Key     string    `json:"key"`
+			Created time.Time `json:"created"`
+			Expires time.Time `json:"expires"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			return "", fmt.Errorf("parsing headscale response: %w", err)
+			return PreAuthKey{}, fmt.Errorf("parsing headscale response: %w", err)
 		}
 		if parsed.Key == "" {
-			return "", fmt.Errorf("headscale response contained no key")
+			return PreAuthKey{}, fmt.Errorf("headscale response contained no key")
 		}
-		return parsed.Key, nil
+		// What headscale says, if it says it, else what was asked for.
+		key := PreAuthKey{ID: parsed.ID, Key: parsed.Key, Created: parsed.Created, Expiration: parsed.Expires}
+		if key.Created.IsZero() {
+			key.Created = requested
+		}
+		if key.Expiration.IsZero() {
+			key.Expiration = requested.Add(time.Duration(expirySeconds) * time.Second)
+		}
+		return key, nil
 	}
 }
 

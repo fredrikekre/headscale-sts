@@ -20,7 +20,7 @@ type fakeVerifier struct {
 	err    error
 }
 
-func (f *fakeVerifier) Verify(ctx context.Context, rawToken string) (map[string]any, *Trust, error) {
+func (f *fakeVerifier) Verify(ctx context.Context, rawToken, clientID string) (map[string]any, *Trust, error) {
 	return f.claims, f.trust, f.err
 }
 
@@ -28,11 +28,28 @@ type fakeHeadscale struct {
 	key  string
 	err  error
 	tags []string
+
+	calls     int
+	ephemeral bool
+	reusable  bool
+	expiry    time.Duration
+
+	// created is the creation time it reports; now if zero.
+	created time.Time
 }
 
-func (f *fakeHeadscale) CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (string, error) {
+func (f *fakeHeadscale) CreatePreAuthKey(ctx context.Context, tags []string, ephemeral, reusable bool, expiry time.Duration) (PreAuthKey, error) {
+	f.calls++
 	f.tags = tags
-	return f.key, f.err
+	f.ephemeral, f.reusable, f.expiry = ephemeral, reusable, expiry
+	if f.err != nil {
+		return PreAuthKey{}, f.err
+	}
+	created := f.created
+	if created.IsZero() {
+		created = time.Now()
+	}
+	return PreAuthKey{ID: "7", Key: f.key, Created: created, Expiration: created.Add(expiry)}, nil
 }
 
 func testTrust() *Trust {

@@ -14,6 +14,7 @@ type Server struct {
 	verifier  TokenVerifier
 	headscale HeadscaleClient
 	replay    *replayGuard
+	grants    *grantStore
 	mux       *http.ServeMux
 }
 
@@ -22,6 +23,7 @@ func NewServer(verifier TokenVerifier, headscale HeadscaleClient) *Server {
 		verifier:  verifier,
 		headscale: headscale,
 		replay:    newReplayGuard(time.Now()),
+		grants:    newGrantStore(),
 		mux:       http.NewServeMux(),
 	}
 	// Registered both with and without the /sts prefix so that it works
@@ -30,6 +32,11 @@ func NewServer(verifier TokenVerifier, headscale HeadscaleClient) *Server {
 	s.mux.HandleFunc("POST /authkey", s.handleAuthKey)
 	s.mux.HandleFunc("GET /sts/healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	// Workload identity federation (federation.go), at the paths of the
+	// Tailscale API: the Tailscale client sends these requests to its login
+	// server.
+	s.mux.HandleFunc("POST /api/v2/oauth/token-exchange", s.handleTokenExchange)
+	s.mux.HandleFunc("POST /api/v2/tailnet/{tailnet}/keys", s.handleCreateKey)
 	return s
 }
 
@@ -51,7 +58,7 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, trust, err := s.verifier.Verify(r.Context(), rawToken)
+	claims, trust, err := s.verifier.Verify(r.Context(), rawToken, "")
 	if err != nil {
 		slog.Warn("token rejected", "error", err)
 		http.Error(w, "token verification failed", http.StatusUnauthorized)
@@ -88,7 +95,7 @@ func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) {
 	slog.Info("minted key", "issuer", trust.Issuer, "sub", claims["sub"], "jti", id.jti,
 		"tags", strings.Join(rule.Tags, ","), "expiry", rule.Key.expiry())
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(key))
+	w.Write([]byte(key.Key))
 }
 
 // maxTokenSize bounds the size of bearer tokens; OIDC tokens are typically
