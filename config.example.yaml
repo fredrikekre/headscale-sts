@@ -27,12 +27,22 @@ trusts:
   # GitHub Actions jobs (with `permissions: id-token: write`) request a
   # token with e.g.
   #   curl -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-  #     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://headscale.example.org/sts"
+  #     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=headscale.example.org/hssts-fed-3f9a1c0b7e2d"
   # (the token is in the .value field of the response)
   - issuer: https://token.actions.githubusercontent.com
-    # The audience the workload must request; convention is the public URL
-    # of this service.
-    audience: https://headscale.example.org/sts
+    # The audience the workload must request (with the Tailscale client,
+    # --audience). Any string; a convention is the host of the login server
+    # and the client ID, which is what headscale and Tailscale generate for
+    # their federated identities, or for a trust without a client ID the
+    # public URL of this service.
+    audience: headscale.example.org/hssts-fed-3f9a1c0b7e2d
+    # Optional: lets the Tailscale client log in with these tokens directly
+    # (`tailscale up --client-id hssts-fed-3f9a1c0b7e2d --id-token ...`, or
+    # the Tailscale GitHub Action's oauth-client-id). Not a secret; letters,
+    # digits, '.', '_' and '-'. Make one with
+    #   echo "hssts-fed-$(openssl rand -hex 6)"
+    # Not in v0.3.1 and earlier, which refuse a config with it.
+    # client_id: hssts-fed-3f9a1c0b7e2d
     rules:
       # First matching rule wins. All claims in `match` must equal the
       # token's claims (scalar claims only).
@@ -49,8 +59,11 @@ trusts:
           job_workflow_ref: fredrikekre/headscale-sts/.github/workflows/deploy.yml@refs/heads/main
           ref: refs/heads/main
         tags: [tag:ci]
-        # Optional; the defaults are as follows. The expiry can be at most
-        # 90 days (2160h).
+        # Optional. reusable and expiry default as follows; the expiry can be
+        # at most 90 days (2160h). Left out, ephemeral is true on
+        # /sts/authkey, but on the Tailscale endpoint (client_id) the client
+        # chooses (the Tailscale client asks for an ephemeral key unless told
+        # otherwise); set it to true to make the keys ephemeral on both.
         key:
           ephemeral: true
           reusable: false

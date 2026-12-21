@@ -3,7 +3,10 @@
 # with an OAuth client, exchanges
 # an OIDC token for a preauth key through the sts, registers a tailscale node
 # (userspace networking) with the minted key, and verifies that the node is
-# registered and tagged in headscale.
+# registered and tagged in headscale. Then logs the node in again through
+# workload identity federation (`tailscale up --client-id --audience`), with
+# a login server that sends the Tailscale API paths of headscale-sts to it
+# (integration/proxy), as the reverse proxy in front of headscale does.
 #
 # Required environment:
 #   REPOSITORY  expected value of the token's repository claim
@@ -17,7 +20,7 @@
 # Optional environment:
 #   ISSUER     token issuer (default: the GitHub Actions issuer)
 #   AUDIENCE   audience to require/request (default: https://headscale-sts.invalid/sts)
-#   HEADSCALE, HEADSCALE_STS, TAILSCALE, TAILSCALED  binary paths
+#   HEADSCALE, HEADSCALE_STS, PROXY, TAILSCALE, TAILSCALED  binary paths
 set -euo pipefail
 
 ISSUER=${ISSUER:-https://token.actions.githubusercontent.com}
@@ -25,23 +28,27 @@ AUDIENCE=${AUDIENCE:-https://headscale-sts.invalid/sts}
 REPOSITORY=${REPOSITORY:?set REPOSITORY to the expected token repository claim}
 HEADSCALE=${HEADSCALE:-headscale}
 HEADSCALE_STS=${HEADSCALE_STS:-./headscale-sts}
+PROXY=${PROXY:-./integration-proxy}
 TAILSCALE=${TAILSCALE:-tailscale}
 TAILSCALED=${TAILSCALED:-tailscaled}
 
 TAG=tag:integration-test
 HS_URL=http://127.0.0.1:18080
 STS_URL=http://127.0.0.1:18470
+PROXY_URL=http://127.0.0.1:18081
+CLIENT_ID=integration-test
 
 DIR=$(mktemp -d)
-HS_PID="" STS_PID="" TS_PID=""
+HS_PID="" STS_PID="" PROXY_PID="" TS_PID=""
 
 cleanup() {
     status=$?
     [[ -n "$TS_PID" ]] && sudo kill "$TS_PID" 2> /dev/null || true
+    [[ -n "$PROXY_PID" ]] && kill "$PROXY_PID" 2> /dev/null || true
     [[ -n "$STS_PID" ]] && kill "$STS_PID" 2> /dev/null || true
     [[ -n "$HS_PID" ]] && kill "$HS_PID" 2> /dev/null || true
     if [[ $status -ne 0 ]]; then
-        for log in headscale sts tailscaled; do
+        for log in headscale sts proxy tailscaled; do
             echo "=== $log log ==="
             cat "$DIR/$log.log" 2> /dev/null || true
         done
@@ -124,6 +131,7 @@ headscale:
 trusts:
   - issuer: $ISSUER
     audience: $AUDIENCE
+    client_id: $CLIENT_ID
     rules:
       - match:
           repository: $REPOSITORY
@@ -132,6 +140,10 @@ EOF
 "$HEADSCALE_STS" --config "$DIR/sts.yaml" > "$DIR/sts.log" 2>&1 &
 STS_PID=$!
 wait_for "$STS_URL/sts/healthz"
+
+"$PROXY" -listen "${PROXY_URL#http://}" -headscale "$HS_URL" -sts "$STS_URL" > "$DIR/proxy.log" 2>&1 &
+PROXY_PID=$!
+wait_for "$PROXY_URL/health"
 
 say "requests without a valid token are rejected"
 expect_status 405 GET "$STS_URL/sts/authkey"
@@ -177,5 +189,28 @@ say "verifying that the node is registered and tagged"
 NODES=$("$HEADSCALE" -c "$DIR/headscale.yaml" nodes list --output json)
 echo "$NODES" | grep -q "integration-node" || fail "node not registered: $NODES"
 echo "$NODES" | grep -q "$TAG" || fail "node not tagged: $NODES"
+
+say "workload identity federation: unknown client IDs and used tokens are refused"
+expect_status 401 POST "$PROXY_URL/api/v2/oauth/token-exchange" \
+    --data-urlencode client_id=unknown --data-urlencode "jwt=$(oidc_token "$AUDIENCE")"
+expect_status 400 POST "$PROXY_URL/api/v2/oauth/token-exchange" \
+    --data-urlencode "client_id=$CLIENT_ID" --data-urlencode "jwt=$TOKEN"
+expect_status 401 POST "$PROXY_URL/api/v2/tailnet/-/keys" -u garbage:
+
+say "logging in again with workload identity federation"
+sudo "$TAILSCALE" --socket="$DIR/tailscaled.sock" logout
+# The client fetches the ID token for --audience itself, from the GitHub
+# Actions token endpoint in its environment.
+sudo env ACTIONS_ID_TOKEN_REQUEST_URL="$ACTIONS_ID_TOKEN_REQUEST_URL" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-unused}" \
+    "$TAILSCALE" --socket="$DIR/tailscaled.sock" up --reset --login-server="$PROXY_URL" \
+    --client-id="$CLIENT_ID" --audience="$AUDIENCE" --advertise-tags="$TAG" \
+    --hostname=federated-node --timeout=60s
+
+say "verifying that the node is registered and tagged"
+NODES=$("$HEADSCALE" -c "$DIR/headscale.yaml" nodes list --output json)
+echo "$NODES" | grep -q "federated-node" || fail "node not registered: $NODES"
+echo "$NODES" | grep -q "$TAG" || fail "node not tagged: $NODES"
+grep -q "exchanged token" "$DIR/sts.log" || fail "headscale-sts did not exchange a token"
 
 say "PASS"

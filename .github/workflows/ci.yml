@@ -88,7 +88,9 @@ jobs:
             "tailscale_${TAILSCALE_VERSION}_amd64/tailscaled" /usr/local/bin/
 
       - name: Build
-        run: go build -o headscale-sts .
+        run: |
+          go build -o headscale-sts .
+          go build -o integration-proxy ./integration/proxy
 
       - name: Run integration test
         run: REPOSITORY="$GITHUB_REPOSITORY" ./integration/run.sh

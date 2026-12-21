@@ -61,6 +61,52 @@ the key before the response was lost. Request a fresh token after a 502.
 
 `GET /sts/healthz` (also `/healthz`) returns `200 ok`.
 
+### Workload identity federation (Tailscale client)
+
+headscale-sts also serves the two Tailscale API endpoints that the
+Tailscale client uses for workload identity federation, so that `tailscale
+up` can log in with an ID token directly. (v0.3.1 and earlier have neither
+the endpoints nor the `client_id` option, and refuse a config with it.)
+
+```sh
+tailscale up --login-server=https://headscale.example.org \
+    --client-id=hssts-fed-3f9a1c0b7e2d --id-token="$OIDC" --advertise-tags=tag:ci
+```
+
+or, with `--audience` instead of `--id-token`, fetches the ID token from the
+platform itself (GitHub Actions, AWS, GCP, Azure). The client sends these
+requests to its login server, so the reverse proxy in front of headscale
+routes them here (see [Deployment](#deployment)):
+
+- `POST /api/v2/oauth/token-exchange`: a form with `client_id` and `jwt`
+  (the ID token). The token is verified against the trusts with that
+  `client_id` (see [Configuration](#configuration)) and their rules, and is
+  used up as on `/sts/authkey`. Answers as an OAuth token endpoint: an access
+  token valid for 5 minutes, or `401 invalid_client` for an unknown client
+  ID, `400 invalid_grant` for a token that is refused (why is logged).
+- `POST /api/v2/tailnet/-/keys`: with the access token (as the HTTP Basic
+  user name, as the client sends it, or as a bearer token), creates one auth
+  key, under the rule the ID token matched: its tags must be among the
+  rule's (`403` otherwise; the client sends its `--advertise-tags`), it is
+  reusable only if the rule's `key.reusable` is true, and expires no later
+  than the rule's `key.expiry`. It is ephemeral if the client asks for it,
+  which the Tailscale client does unless the client ID ends in
+  `?ephemeral=false` (the GitHub Action always asks), or if the rule sets
+  `key.ephemeral: true`; unlike on `/sts/authkey`, a rule without
+  `key.ephemeral` leaves it to the client. `preauthorized` is not
+  supported. The first request with an access token uses it up, whether
+  it creates a key or is refused.
+
+The client ID is not a secret: what makes a token acceptable is the trust's
+issuer, audience and rules, as on `/sts/authkey`. Any name of letters,
+digits, `.`, `_` and `-` works; to make one in the form headscale gives its
+own federated identities (`fed-` and 12 hex digits), with a prefix that
+says it is headscale-sts's:
+
+```sh
+echo "hssts-fed-$(openssl rand -hex 6)"
+```
+
 ## Configuration
 
 See [config.example.yaml](config.example.yaml). Verification is fully
@@ -132,6 +178,25 @@ to a headscale user, and the tag is what ACL policies key on.
 
 ## Workload usage (GitHub Actions)
 
+With a trust with `client_id: hssts-fed-3f9a1c0b7e2d`, the
+[Tailscale GitHub Action](https://github.com/tailscale/github-action) logs
+in with workload identity federation:
+
+```yaml
+permissions:
+  id-token: write
+
+steps:
+  - uses: tailscale/github-action@<pinned>
+    with:
+      oauth-client-id: hssts-fed-3f9a1c0b7e2d
+      audience: headscale.example.org/hssts-fed-3f9a1c0b7e2d
+      tags: tag:ci
+      args: --login-server=https://headscale.example.org
+```
+
+Or mint the key with `/sts/authkey` and pass it on:
+
 ```yaml
 permissions:
   id-token: write
@@ -141,7 +206,7 @@ steps:
     id: mint
     run: |
       OIDC=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://headscale.example.org/sts" | jq -r .value)
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=headscale.example.org/hssts-fed-3f9a1c0b7e2d" | jq -r .value)
       KEY=$(curl -sf -X POST https://headscale.example.org/sts/authkey \
         -H "Authorization: Bearer $OIDC")
       echo "::add-mask::$KEY"
@@ -284,6 +349,17 @@ location /sts/ {
     proxy_pass http://127.0.0.1:8470;
 }
 
+# Workload identity federation: the Tailscale client sends these to its
+# login server. They take the place of headscale's own endpoints.
+location = /api/v2/oauth/token-exchange {
+    limit_req zone=sts burst=50 nodelay;
+    proxy_pass http://127.0.0.1:8470;
+}
+location ~ ^/api/v2/tailnet/[^/]+/keys$ {
+    limit_req zone=sts burst=50 nodelay;
+    proxy_pass http://127.0.0.1:8470;
+}
+
 # headscale's API is for local use only (the headscale CLI uses its unix
 # socket); "/api" rather than "/api/" also covers "/api" itself
 location /api {
@@ -291,8 +367,9 @@ location /api {
 }
 ```
 
-The endpoint is unauthenticated until a token is verified, so rate-limit
-it. headscale-sts itself caps token size and fetches an issuer's signing
+(nginx picks the exact and regex locations over the `/api` prefix.) The
+endpoints are unauthenticated until a token is verified, so rate-limit
+them. headscale-sts itself caps token size and fetches an issuer's signing
 keys at most once per 10 seconds, however many tokens with unknown key IDs
 it receives.
 
@@ -326,11 +403,15 @@ CI also runs [integration/run.sh](integration/run.sh): it brings up a local
 headscale and headscale-sts, exchanges the CI job's own GitHub OIDC token
 for a preauth key, registers a tailscale node (userspace networking) with
 the minted key, and verifies that the node is registered and tagged in
-headscale — the exact production flow with no mocks. To run it outside
-GitHub Actions, get tokens from the bundled fake issuer:
+headscale — the exact production flow with no mocks. It then logs the node
+in again with `tailscale up --client-id --audience` (workload identity
+federation), through [integration/proxy](integration/proxy), which routes
+the Tailscale API paths to headscale-sts as the reverse proxy does. To run
+it outside GitHub Actions, get tokens from the bundled fake issuer:
 
 ```sh
 go build -o headscale-sts .
+go build -o integration-proxy ./integration/proxy
 go run ./integration/fakeissuer -claims '{"repository":"my/repo"}' &
 ISSUER=http://127.0.0.1:19999 \
     ACTIONS_ID_TOKEN_REQUEST_URL=http://127.0.0.1:19999/token \

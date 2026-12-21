@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,14 @@ import (
 // TokenVerifier verifies a raw bearer token against the configured trusts
 // and returns the first verified trust with a matching rule. If no rule
 // matches, it returns the first verified trust so the handler can return 403.
+// A non-empty clientID limits the trusts to those with that client_id; if
+// there are none, the error is errUnknownClient.
 type TokenVerifier interface {
-	Verify(ctx context.Context, rawToken string) (map[string]any, *Trust, error)
+	Verify(ctx context.Context, rawToken, clientID string) (map[string]any, *Trust, error)
 }
+
+// errUnknownClient is the error for a client ID that no trust has.
+var errUnknownClient = errors.New("no trust has this client_id")
 
 // oidcVerifier verifies tokens against the trusts using OIDC discovery.
 // Providers are initialized lazily on first use so that the service starts
@@ -148,7 +154,10 @@ func discover(client *http.Client, issuer string) (*issuerKeys, error) {
 	return &issuerKeys{keySet: newCachedKeySet(metadata.JWKSURL, client), algs: algs}, nil
 }
 
-func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]any, *Trust, error) {
+func (v *oidcVerifier) Verify(ctx context.Context, rawToken, clientID string) (map[string]any, *Trust, error) {
+	if clientID != "" && !slices.ContainsFunc(v.trusts, func(t Trust) bool { return t.ClientID == clientID }) {
+		return nil, nil, errUnknownClient
+	}
 	issuer, err := unverifiedIssuer(rawToken)
 	if err != nil {
 		return nil, nil, err
@@ -158,7 +167,7 @@ func (v *oidcVerifier) Verify(ctx context.Context, rawToken string) (map[string]
 	var firstTrust *Trust
 	for i := range v.trusts {
 		trust := &v.trusts[i]
-		if trust.Issuer != issuer {
+		if trust.Issuer != issuer || (clientID != "" && trust.ClientID != clientID) {
 			continue
 		}
 		keys, err := v.provider(ctx, trust.Issuer)

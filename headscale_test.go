@@ -108,8 +108,12 @@ func TestOAuthClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePreAuthKey: %v", err)
 	}
-	if key != "hskey-auth-abc" {
-		t.Errorf("key = %q", key)
+	if key.Key != "hskey-auth-abc" || key.ID != "1" {
+		t.Errorf("key = %+v", key)
+	}
+	// Without times in the answer, the key is reported as requested.
+	if !key.Created.Equal(now.UTC()) || !key.Expiration.Equal(now.UTC().Add(5*time.Minute)) {
+		t.Errorf("created %v, expiration %v; requested at %v", key.Created, key.Expiration, now)
 	}
 	if f.keyAuth[0] != "Bearer hskey-oauthtok-1" {
 		t.Errorf("Authorization = %q", f.keyAuth[0])
@@ -189,7 +193,7 @@ func TestOAuthClientRefusedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePreAuthKey: %v", err)
 	}
-	if key != "hskey-auth-abc" || len(f.tokens) != 2 || len(f.keyAuth) != 2 {
+	if key.Key != "hskey-auth-abc" || len(f.tokens) != 2 || len(f.keyAuth) != 2 {
 		t.Errorf("key = %q, tokens = %v, key requests = %v", key, f.tokens, f.keyAuth)
 	}
 
@@ -429,5 +433,29 @@ func TestOAuthClientFailedFetch(t *testing.T) {
 	}
 	if tokenRequests != 2 {
 		t.Errorf("token requests = %d, want 2", tokenRequests)
+	}
+}
+
+// The key is reported as headscale reports it, however long headscale took.
+func TestOAuthClientKeyMetadata(t *testing.T) {
+	created := time.Date(2026, 12, 21, 12, 0, 0, 123456789, time.UTC)
+	expires := created.Add(time.Minute).Truncate(time.Second)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/oauth/token" {
+			io.WriteString(w, `{"access_token":"t","expires_in":3600}`)
+			return
+		}
+		io.WriteString(w, `{"id":"42","keyType":"auth","key":"hskey-auth-abc",`+
+			`"created":"`+created.Format(time.RFC3339Nano)+`","expires":"`+expires.Format(time.RFC3339)+`"}`)
+	}))
+	defer ts.Close()
+	now := time.Now()
+	c := newTestOAuthClient(ts.URL, &now)
+	key, err := c.CreatePreAuthKey(context.Background(), []string{"tag:ci"}, true, false, time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePreAuthKey: %v", err)
+	}
+	if key.ID != "42" || !key.Created.Equal(created) || !key.Expiration.Equal(expires) {
+		t.Errorf("key = %+v", key)
 	}
 }

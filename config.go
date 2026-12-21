@@ -77,6 +77,11 @@ type Rule struct {
 type Trust struct {
 	Issuer   string `yaml:"issuer"`
 	Audience string `yaml:"audience"`
+	// ClientID, if set, lets the Tailscale client exchange the issuer's
+	// tokens for keys through workload identity federation (`tailscale up
+	// --client-id <ClientID> --id-token ...`): its token exchange only
+	// considers the trusts with the client ID it names. It is not a secret.
+	ClientID string `yaml:"client_id"`
 	Rules    []Rule `yaml:"rules"`
 }
 
@@ -212,6 +217,9 @@ func (cfg *Config) validate() error {
 		if trust.Audience == "" {
 			return fmt.Errorf("trusts[%d]: audience is required", i)
 		}
+		if trust.ClientID != "" && !validClientID(trust.ClientID) {
+			return fmt.Errorf("trusts[%d]: client_id %q may only hold letters, digits, '.', '_' and '-'", i, trust.ClientID)
+		}
 		if len(trust.Rules) == 0 {
 			return fmt.Errorf("trusts[%d]: at least one rule is required", i)
 		}
@@ -241,6 +249,21 @@ func (cfg *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// validClientID reports whether id is a client ID the Tailscale client
+// sends as it is written: it cuts a client ID at the first '?', and the ID
+// travels in a form and in logs.
+func validClientID(id string) bool {
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return id != ""
 }
 
 // checkSecureURL checks that rawURL is an https URL, or an http URL to a
